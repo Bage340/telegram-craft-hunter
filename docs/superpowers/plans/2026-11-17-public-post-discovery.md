@@ -11,7 +11,7 @@
 - [x] TDD source parser: only server-linked public broadcast channels, exact canonical NFT URLs, UTF16 hidden URL/quote offsets, safe provenance, zero owner/freshness inference, dedupe and persisted>=30s attempt gate.
 - [x] Implement bounded public discovery CLI:3hashtags max,1..5cycles (default2),30s after each batch,<=10 logical reference/service inspections plus<=2 public profile samples, shared physical RPC budget80/FloodWait and one owned user session; original service listener reused; no notifications or market evaluation.
 - [x] Live free-hashtag trials (initial3cycles; guarded2cycles; corrected scheduler2cycles) and8 explicit historical gift controls. Stop on payment/Premium/flood restrictions, never change auth/proxy/membership. Measure actual scope/results/unknowns and false-signal count.
-- [ ] Tests/Ruff/pip, scoped static quality and independent review; install tested wheel, preserve runtime data, private PR/Issues/CI updates and explicit results report.
+- [x] Tests/Ruff/pip, scoped static quality and independent review; install tested wheel, preserve runtime data, private PR/Issues/CI updates and explicit results report. PR#10; initial push/PR CI44130151553/44130265315 success, subsequent checks tracked on the PR.
 
 ## Review focus
 

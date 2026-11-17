@@ -128,6 +128,13 @@ SQLite quick_check=ok. Это четвёртая отдельная серия; 
 трёх опытов разработки. Новый command-listener heartbeat listening/age3s;
 процесс ограничен12 часами. Предыдущий wheel сохранён для отката.
 
+Публикация: [приватный PR#10](https://github.com/Bage340/telegram-craft-hunter/pull/10).
+Первый feature commit8a966e7 прошёл [push CI](https://github.com/Bage340/telegram-craft-hunter/actions/runs/44130151553)
+и [PR CI](https://github.com/Bage340/telegram-craft-hunter/actions/runs/44130265315);
+последующие documentation-only/main проверки видны в PR/Actions. Issues#1/#2
+обновлены и оставлены OPEN, #3 остаётся приостановленной. Технический отчёт
+отправлен только нашим ботом в одобренную тему «Управление», message15.
+
 ## Ответы по текущему пользовательскому заданию
 
 1. **MRKT без партнёрского API:** нет принятой интеграции. Предыдущие4 штатных

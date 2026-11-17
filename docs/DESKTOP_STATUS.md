@@ -7,6 +7,15 @@ installed public search2RPC/20records/0fresh, новый heartbeat listening. О
 и её CI проверяются по текущему PR/Actions; старые цифры ниже исторические.
 
 **Предыдущее исследовательское продолжение:** [SECOND_TASK_FINAL_REPORT](SECOND_TASK_FINAL_REPORT.md).
+
+Public-discovery поставка: [PR#10](https://github.com/Bage340/telegram-craft-hunter/pull/10),
+исходный feature commit8a966e7. Его push/PR CI44130151553 и44130265315 завершены
+success; последующая documentation-only фиксация и main проверяются в Actions.
+Отчёт dedicated bot доставлен в «Управление», message15; новых торговых сигналов0.
+Wheel SHA-256:81dd83349218059944d95ccafba26b17310570e490d3e9b3101115d036b5d453.
+Main/bot quick_check=ok,199 snapshots,3 ready topics,0 private entries в wheel.
+Сгенерированные при проверке clean export кэши сохранены вне2_github в runtime
+data/export-verification-cache-20261117; управляемый export снова чистый.
 Текущий код прошёл508 tests; live20+3 минуты без RPC-ошибок, найден один human-owner
 у4 подарков с платными сообщениями100 Stars. Сведения ниже о488 tests относятся
 к предыдущему принятому снимку. Сессия/основная БД и три папки сохранены.
