@@ -97,3 +97,11 @@ p50=138.23ms,p90=340.52ms,p95=391.51ms. Это RTT, не craft→alert.
 Portals20ask: cold2.7426s/cache0.000562s/refresh после30s0.3475s, HTTP2за серию.
 MRKT200 emptyDOM — время обновления цен не измерено. Размеры выборок и границы:
 [CRAFT_PRIORITY_REPORT](CRAFT_PRIORITY_REPORT.md).
+# Global public search17.11 — отдельная экспериментальная серия
+
+Search RPC min/median/max:153.21/240.42/485.27ms(n13),
+159.04/244.76/357.54ms(n6),233.72/274.88/316.05ms(n2).
+Финальная повторная пара dispatch30.2537s, весь запуск32.7168s/3RPC.
+Это RPC processing, не craft→detect latency; fresh0, глобальный recallUNKNOWN.
+Более ранние gated batches не скрыты: [PUBLIC_DISCOVERY_REPORT](PUBLIC_DISCOVERY_REPORT.md).
+

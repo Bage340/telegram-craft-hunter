@@ -1,6 +1,6 @@
 # Telegram Craft Hunter — МАСТЕР-ПЛАН v1.3
 
-**Текущий приоритет17.11: крафт-охота, только бесплатно контактируемые люди. Активная разработка флиппинга приостановлена, модули сохранены. Новый раздел51 и CRAFT_PRIORITY_REPORT.md имеют приоритет над прежним планом.**
+**Текущий приоритет17.11: крафт-охота, только бесплатно контактируемые люди. Активная разработка флиппинга приостановлена, модули сохранены. Последнее продолжение — раздел52 и PUBLIC_DISCOVERY_REPORT.md; раздел51/CRAFT_PRIORITY_REPORT.md сохраняет результаты owner/MRKT/market приёмки.**
 
 **Дата фиксации:** 13.11.2026; **обновление v1.2:** 13.11.2026  
 **Назначение:** единый рабочий документ пользователя, ChatGPT и Codex; хранит стратегию, архитектуру, решения, ограничения, бэклог, результаты проверок и историю изменений.  
@@ -1418,3 +1418,24 @@ MRKT обычный browser/WebView испытан без Partner API и изв�
 не появился, адаптер котировок не принят. Fallback Portals:20ask quotes, SQLite cache,
 refresh>=30s; полные listing/valuation evidence в боевом потоке пока не приняты.
 574 теста, независимый review, границы и следующие шаги: CRAFT_PRIORITY_REPORT.md.
+
+## 52. Официальный global public discovery без известного ID/владельца
+
+Реально подключены hashtag-only channels.searchPosts/stories.searchPosts. Ни
+список известных gift ID, ни owner peers/подписки для исходного поиска не нужны.
+Public gift refs и ограниченные usable public User profiles могут давать seeds;
+publisher не считается owner, expired pinned stories и отсутствующий access_hash
+не обходятся. Публикация/первое crafted-наблюдение не доказывают fresh craft.
+
+Три bounded серии:24 физических RPC,21 успешный search/11 gated attempts,
+420 записей с повторениями,0 точных gift refs,0 FREE owners,0 fresh crafts.
+Отдельные8 исторических контролей:3 crafted/1ordinary/4 lookup errors; ошибки
+не выданы за burn. Scheduler исправлен после live-пропусков:30s после batch,
+финальная фактическая пара30.2537s. Полнотекст/paid flags запрещены на transport.
+
+640 tests PASS; shared physical search gate, dedicated DB ownership marker и
+общий inspection cap приняты независимым review. Основные199 snapshots сохранены.
+Подробности: PUBLIC_DISCOVERY_REPORT.md. Молчаливые крафты без публичных seeds и
+глобальный recall остаются недоступными для приёмки, MRKT UI unavailable,
+флиппинг по-прежнему приостановлен. Следующее расширение — проверяемый внешний
+контроль перехода/активные публичные gift refs, а не числовой массовый scan.
