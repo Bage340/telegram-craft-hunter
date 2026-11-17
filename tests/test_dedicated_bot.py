@@ -1,0 +1,114 @@
+import asyncio
+import time
+from datetime import UTC, datetime
+
+import pytest
+from telethon import types
+
+from craft_hunter.dedicated_bot import (
+    BotIdentity,
+    DedicatedBotTransport,
+    extract_creation_token,
+    validate_destination,
+)
+from craft_hunter.storage import Store
+
+
+def test_private_botfather_sender_may_be_omitted_but_outgoing_is_rejected():
+    from craft_hunter.bot_setup import creation_message
+
+    incoming = types.Message(
+        id=1, peer_id=types.PeerUser(93372553), date=datetime.now(UTC), message="fixture", out=False
+    )
+    assert creation_message(incoming) is True
+    incoming.out = True
+    assert creation_message(incoming) is False
+    incoming.out = False
+    incoming.from_id = types.PeerUser(123)
+    assert creation_message(incoming) is False
+    incoming.from_id = None
+    incoming.peer_id = types.PeerUser(123)
+    assert creation_message(incoming) is False
+
+
+def test_dedicated_token_vault_is_encrypted_and_never_overwrites(tmp_path):
+    from craft_hunter.bot_setup import load_identity, save_identity
+
+    token = "12345:" + "x" * 30
+    p = tmp_path / "secure-bot" / "bot.dpapi"
+    b = BotIdentity("Craft_Hunter_bot", token, 77)
+    save_identity(p, b)
+    assert token.encode() not in p.read_bytes()
+    assert load_identity(p) == b
+    with pytest.raises(ValueError):
+        save_identity(p, b)
+
+
+def test_only_exact_new_bot_creation_message_can_supply_token():
+    token = "12345:" + "x" * 30
+    msg = {"text": "Done: t.me/Craft_Hunter_bot\n" + token, "at": time.time()}
+    assert extract_creation_token([msg], "Craft_Hunter_bot", since=time.time() - 60) == token
+    with pytest.raises(ValueError):
+        extract_creation_token([msg], "Different_bot", since=0)
+    with pytest.raises(ValueError):
+        extract_creation_token([msg, msg], "Craft_Hunter_bot", since=0)
+    with pytest.raises(ValueError):
+        extract_creation_token([msg], "Craft_Hunter_bot", since=time.time() + 10)
+
+
+def test_bot_token_not_exposed_and_destinations_are_pinned():
+    b = BotIdentity("Craft_Hunter_bot", "12345:" + "x" * 30, 77)
+    assert "x" * 30 not in repr(b)
+    assert validate_destination(b, "sendMessage", {"chat_id": 77}) is None
+    with pytest.raises(ValueError):
+        validate_destination(b, "sendMessage", {"chat_id": 88})
+    with pytest.raises(ValueError):
+        validate_destination(b, "sendMessage", {"chat_id": True})
+
+
+def test_project_identity_and_canonical_botfather_link_are_mandatory():
+    token = "12345:" + "x" * 30
+    with pytest.raises(ValueError):
+        BotIdentity("Different_bot", token, 77)
+    with pytest.raises(ValueError):
+        extract_creation_token(
+            [{"text": "https://evil-t.me/Craft_Hunter_bot " + token, "at": 100}],
+            "Craft_Hunter_bot",
+            since=0,
+        )
+
+
+def test_reverification_revokes_old_authority_and_malformed_429_pauses(tmp_path):
+    async def scenario():
+        with Store(tmp_path / "db") as db:
+            t = DedicatedBotTransport(BotIdentity("Craft_Hunter_bot", "12345:" + "x" * 30, 77), db)
+            t.verified = True
+            t._request = lambda *args: {
+                "ok": True,
+                "result": {"id": 12345, "is_bot": True, "username": "wrong"},
+            }
+            with pytest.raises(ValueError):
+                await t.verify_identity()
+            assert t.verified is False
+            t._request = lambda *args: {"error_code": 429, "parameters": None}
+            await t.call("getMe", {})
+            assert db.get_state(t.gate) > time.time() + 3500
+
+    asyncio.run(scenario())
+
+
+def test_long_poll_http_timeout_exceeds_server_hold(tmp_path, monkeypatch):
+    import io
+
+    captured = []
+
+    class Opener:
+        def open(self, request, *, timeout):
+            captured.append(timeout)
+            return io.BytesIO(b'{"ok":true,"result":[]}')
+
+    monkeypatch.setattr("urllib.request.build_opener", lambda *args: Opener())
+    with Store(tmp_path / "db") as db:
+        t = DedicatedBotTransport(BotIdentity("Craft_Hunter_bot", "12345:" + "x" * 30, 77), db)
+        t._request("getUpdates", {"timeout": 30})
+    assert captured == [45]

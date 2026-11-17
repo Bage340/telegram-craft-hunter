@@ -1,0 +1,312 @@
+import asyncio
+from copy import deepcopy
+
+import pytest
+
+from craft_hunter.bot_control import ControlError, ControlPanel
+from craft_hunter.dedicated_bot import BotIdentity
+from craft_hunter.forum import ForumRouter
+from craft_hunter.storage import Store
+
+OWNER, BOT, CHAT = 11, 22, -1001234567890
+IDENTITY = BotIdentity("Craft_Hunter_bot", "22:" + "a" * 24, OWNER, CHAT)
+
+
+class FakeTransport:
+    def __init__(self):
+        self.calls = []
+        self.verified = False
+        self.failure = None
+        self.updates = []
+
+    async def verify_identity(self):
+        self.verified = True
+        return BOT
+
+    async def call(self, method, parameters):
+        assert self.verified
+        self.calls.append((method, deepcopy(parameters)))
+        if self.failure:
+            raise self.failure
+        if method == "getUpdates":
+            return {"ok": True, "result": self.updates}
+        if method == "answerCallbackQuery":
+            return {"ok": True, "result": True}
+        return {
+            "ok": True,
+            "result": {
+                "message_id": parameters.get("message_id", 700),
+                "chat": {"id": parameters["chat_id"]},
+                **(
+                    {"message_thread_id": parameters["message_thread_id"]}
+                    if "message_thread_id" in parameters
+                    else {}
+                ),
+            },
+        }
+
+
+def command(update_id=1, text="/settings", *, chat=OWNER, user=OWNER, thread=None):
+    message = {
+        "message_id": 10,
+        "from": {"id": user},
+        "text": text,
+        "chat": {"id": chat, "type": "private" if chat > 0 else "supergroup"},
+    }
+    if thread is not None:
+        message["message_thread_id"] = thread
+    return {"update_id": update_id, "message": message}
+
+
+def test_connect_requires_exact_owner_command_and_is_never_replayed(tmp_path):
+    calls = []
+
+    async def bind(chat):
+        calls.append(chat)
+
+    with Store(tmp_path / "db") as db:
+        panel = ControlPanel(db, FakeTransport(), IDENTITY, group_connector=bind)
+        assert (
+            asyncio.run(
+                panel.process_update(command(text="/connect@Craft_Hunter_bot", chat=CHAT, user=99))
+            )
+            == "ignored"
+        )
+        forwarded = command(text="/connect@Craft_Hunter_bot", chat=CHAT)
+        forwarded["message"]["forward_origin"] = {}
+        assert asyncio.run(panel.process_update(forwarded)) == "ignored"
+        good = command(text="/connect@Craft_Hunter_bot", chat=CHAT)
+        assert asyncio.run(panel.process_update(good)) == "connected"
+        assert asyncio.run(panel.process_update(good)) == "duplicate"
+        assert calls == [CHAT]
+
+
+def test_bare_connect_is_also_valid_only_for_verified_owner(tmp_path):
+    calls = []
+
+    async def bind(chat):
+        calls.append(chat)
+
+    with Store(tmp_path / "db") as db:
+        panel = ControlPanel(db, FakeTransport(), IDENTITY, group_connector=bind)
+        assert asyncio.run(panel.process_update(command(text="/connect", chat=CHAT))) == "connected"
+        assert calls == [CHAT]
+
+
+def test_basic_group_returns_actionable_failure_instead_of_silent_ignore(tmp_path):
+    async def bind(chat):
+        raise ValueError("private_forum_required")
+
+    api = FakeTransport()
+    update = command(text="/connect@Craft_Hunter_bot", chat=CHAT)
+    update["message"]["chat"]["type"] = "group"
+    with Store(tmp_path / "db") as db:
+        panel = ControlPanel(db, api, IDENTITY, group_connector=bind)
+        assert asyncio.run(panel.process_update(update)) == "connection_unavailable"
+        assert api.calls[-1][0] == "sendMessage"
+        assert api.calls[-1][1]["chat_id"] == OWNER
+
+
+def callback(update_id=2, data="control:poll:1:60", *, user=OWNER, chat=OWNER, thread=None):
+    message = command(chat=chat, thread=thread)["message"]
+    message["from"] = {"id": BOT}
+    message["message_id"] = 700
+    return {
+        "update_id": update_id,
+        "callback_query": {
+            "id": f"callback-{update_id}",
+            "from": {"id": user},
+            "data": data,
+            "message": message,
+        },
+    }
+
+
+def test_private_panel_buttons_and_settings_without_approved_group(tmp_path):
+    api = FakeTransport()
+    identity = BotIdentity("Craft_Hunter_bot", "22:" + "a" * 24, OWNER)
+    with Store(tmp_path / "db") as store:
+        panel = ControlPanel(store, api, identity)
+        assert asyncio.run(panel.process_update(command())) == "sent"
+        method, payload = api.calls[-1]
+        assert method == "sendMessage" and payload["chat_id"] == OWNER
+        buttons = [b for row in payload["reply_markup"]["inline_keyboard"] for b in row]
+        assert {b["callback_data"] for b in buttons} == {
+            "control:poll:1:30",
+            "control:poll:1:60",
+            "control:poll:1:120",
+            "control:status:1",
+        }
+        assert asyncio.run(panel.process_update(callback())) == "sent"
+        assert panel.settings().poll_interval_seconds == 60
+        assert store.get_state("poll_interval_seconds") == 60
+        assert any(method == "editMessageText" for method, _ in api.calls)
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        command(user=99),
+        command(chat=99),
+        command(chat=CHAT, thread=44),
+        callback(user=99),
+        callback(chat=CHAT, thread=44),
+        command(text="/buy"),
+        command(text="/settings@Other_bot"),
+        {"update_id": 1, "message": {**command()["message"], "forward_origin": {}}},
+        {"update_id": 1, "message": {**command()["message"], "from": {"id": True}}},
+    ],
+)
+def test_outsiders_wrong_threads_forwards_and_unsupported_commands_have_no_side_effects(
+    tmp_path, update
+):
+    api = FakeTransport()
+    with Store(tmp_path / "db") as store:
+        panel = ControlPanel(store, api, IDENTITY)
+        before = store.db.total_changes
+        assert asyncio.run(panel.process_update(update)) == "ignored"
+        assert store.db.total_changes == before
+    assert api.calls == [] and not api.verified
+
+
+def test_only_owner_in_ready_control_thread_may_change_group_settings(tmp_path):
+    api = FakeTransport()
+    with Store(tmp_path / "db") as store:
+        ForumRouter(store, api, approved_chat_id=CHAT, owner_user_id=OWNER, bot_user_id=BOT)
+        with store.db:
+            store.db.execute(
+                "INSERT INTO forum_topics VALUES(?,103,'control',0,'ready',NULL)", (CHAT,)
+            )
+        panel = ControlPanel(store, api, IDENTITY)
+        assert asyncio.run(panel.process_update(command(chat=CHAT, thread=103))) == "sent"
+        assert api.calls[-1][1]["message_thread_id"] == 103
+        assert (
+            asyncio.run(panel.process_update(callback(2, user=99, chat=CHAT, thread=103)))
+            == "ignored"
+        )
+        assert panel.settings().version == 1
+        assert asyncio.run(panel.process_update(callback(3, chat=CHAT, thread=103))) == "sent"
+        assert panel.settings().poll_interval_seconds == 60
+
+
+def test_duplicate_and_stale_callbacks_cannot_reapply_settings_after_restart(tmp_path):
+    api, path = FakeTransport(), tmp_path / "db"
+    with Store(path) as store:
+        panel = ControlPanel(store, api, IDENTITY)
+        assert asyncio.run(panel.process_update(callback())) == "sent"
+    calls = len(api.calls)
+    with Store(path) as store:
+        panel = ControlPanel(store, api, IDENTITY)
+        assert asyncio.run(panel.process_update(callback())) == "duplicate"
+        assert len(api.calls) == calls
+        assert asyncio.run(panel.process_update(callback(3))) == "stale"
+        assert panel.settings().version == 2
+        assert store.db.execute("SELECT count(*) FROM forum_settings").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize("seconds", [29, 0, True, "60", float("nan"), float("inf")])
+def test_interval_minimum_is_validated_before_settings_write(tmp_path, seconds):
+    with Store(tmp_path / "db") as store:
+        panel = ControlPanel(store, FakeTransport(), IDENTITY)
+        with pytest.raises(ControlError, match="poll_interval"):
+            panel.set_poll_interval(seconds, expected_version=1)
+        assert panel.settings().version == 1
+
+
+def test_ambiguous_send_is_not_replayed_on_restart_or_new_start(tmp_path):
+    api, path = FakeTransport(), tmp_path / "db"
+    api.failure = TimeoutError("secret-token")
+    with Store(path) as store:
+        result = asyncio.run(ControlPanel(store, api, IDENTITY).process_update(command()))
+        assert result == "uncertain"
+    api.failure = None
+    with Store(path) as store:
+        panel = ControlPanel(store, api, IDENTITY)
+        assert asyncio.run(panel.process_update(command())) == "duplicate"
+        assert asyncio.run(panel.process_update(command(2, "/start"))) == "uncertain"
+    assert len(api.calls) == 1
+
+
+def test_initial_start_reuses_acknowledged_selftest_message(tmp_path):
+    api = FakeTransport()
+    with Store(tmp_path / "db") as store:
+        store.set_state(
+            "dedicated_self_test:22", {"status": "sent", "message_id": 400, "chat_id": OWNER}
+        )
+        panel = ControlPanel(store, api, IDENTITY)
+        assert asyncio.run(panel.process_update(command(text="/start"))) == "sent"
+        assert api.calls[-1][0] == "editMessageText"
+        assert api.calls[-1][1]["message_id"] == 400
+
+
+def test_run_persists_offsets_and_waits_at_least_configured_interval(tmp_path, monkeypatch):
+    import craft_hunter.bot_control as module
+
+    now = [0.0]
+    sleeps = []
+
+    async def sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(module.asyncio, "sleep", sleep)
+    api, path = FakeTransport(), tmp_path / "db"
+    api.updates = [command(7)]
+    with Store(path) as store:
+        panel = ControlPanel(store, api, IDENTITY)
+        asyncio.run(panel.run(seconds=61, poll=30))
+        assert store.get_state("dedicated_control_offset:22") == 8
+        assert store.get_state("control_listener_health")["status"] == "listening"
+    reads = [p for name, p in api.calls if name == "getUpdates"]
+    assert [r["offset"] for r in reads] == [0, 8, 8]
+    assert sleeps == [30, 30, 1]
+    now[0] = 0
+    with Store(path) as store:
+        asyncio.run(ControlPanel(store, api, IDENTITY).run(seconds=1, poll=30))
+    assert [p for name, p in api.calls if name == "getUpdates"][-1]["offset"] == 8
+
+
+@pytest.mark.parametrize("seconds,poll", [(1, 29), (0, 30), (float("inf"), 30)])
+def test_run_rejects_unbounded_duration_and_short_poll_without_network(tmp_path, seconds, poll):
+    api = FakeTransport()
+    with Store(tmp_path / "db") as store:
+        panel = ControlPanel(store, api, IDENTITY)
+        with pytest.raises(ControlError):
+            asyncio.run(panel.run(seconds=seconds, poll=poll))
+    assert api.calls == [] and not api.verified
+
+
+def test_long_poll_handles_events_without_sleeping_for_gift_poll_interval(tmp_path, monkeypatch):
+    import craft_hunter.bot_control as module
+
+    now, waits = [0.0], []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(module.asyncio, "sleep", sleep)
+
+    class Events(FakeTransport):
+        async def call(self, method, parameters):
+            if method == "getUpdates":
+                self.calls.append((method, deepcopy(parameters)))
+                if not parameters["offset"]:
+                    now[0] += 1
+                    return {"ok": True, "result": [command(7)]}
+                now[0] += parameters["timeout"]
+                return {"ok": True, "result": []}
+            return await super().call(method, parameters)
+
+    api = Events()
+    with Store(tmp_path / "db") as db:
+        panel = ControlPanel(db, api, IDENTITY)
+        panel.set_poll_interval(120, expected_version=1)
+        asyncio.run(panel.run(61, poll=30, long_poll=True))
+        assert db.get_state(panel.offset_key) == 8
+    reads = [p for m, p in api.calls if m == "getUpdates"]
+    assert [p["timeout"] for p in reads] == [30, 30, 30]
+    assert [p["offset"] for p in reads] == [0, 8, 8]
+    assert not any(s >= 30 for s in waits)

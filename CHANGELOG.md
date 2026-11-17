@@ -1,0 +1,41 @@
+# Изменения
+
+## 2026-11-17 — реальные рынки и рабочий Desktop layout
+
+- Собственный бесплатный Portals Partner key в DPAPI; подтверждённые read-only config/ask/bid/purchase.
+- Исправлены live schema: offers/scope-object, входной action_types=buy; scope-aware bid matching.
+- Paper pipeline/outbox/ForumRouter, строгая свежесть/fees/route/demand; реальные20 ask дали accepted0.
+- Официальная проверка3 текущих рыночных slug/model/backdrop:4 MTProto-чтения.
+- Tonnel public replay adapter: исторические события отдельно от текущих цен; MRKT явно unavailable.
+- 100 реальных визуальных комбинаций/84 thumbnails, предрасчёт/lookup; без калибровки UNKNOWN.
+- Перенос существующего проекта в desktop1_working/2_github/3_run; единый data и совместимые junctions.
+- Отдельный wheel runtime, проверенные start/status/stop/restart, bounded monitor65s и market smoke.
+- Allowlisted source export, реальные secret checks, manifest hardening по независимому review.
+- Локальная Git-история, русские task templates, CI и private-only publish script; remote ждёт GitHub login.
+- 488 offline tests PASS после новых регрессий; источник внешних границ и no-go сохранён в отчёте.
+
+## 2026-11-16 — этап по MASTER_PLAN v1.3
+
+- Отдельный @Craft_Hunter_bot, проверка getMe, current-user DPAPI; личный тест доставлен.
+- Durable forum routing, три темы, owner-only ControlPanel, phone /connect flow.
+- Полный цикл polling >=30s, отдельные gate/attribute intervals, bridge настроек панели.
+- Исправлен пропуск цикла для ещё не наступившего срока повторного чтения.
+- Owner audit: direct 0/16; profile 100/100 у одного канала, без подтверждённого DM.
+- Нормализованный owner resolver и исключительно локальные offer descriptors.
+- Read-only рыночные контракты/CLI/кэш, Decimal paper economics, явные unavailable.
+- Номера, offline OKLab palettes, lookup и доказательные T1/T2/T3 без придуманных премий.
+- Новые регрессионные и интеграционные тесты; фактические ограничения в STAGE_13_REPORT.
+- Исправлена прежняя ошибочная атрибуция уведомительного бота; сторонний бот исключён.
+
+### Исправление подключения группы
+
+- Подтверждена причина отказа: basic group, forum off, bot member, остановившийся bounded handler.
+- Basic group больше не игнорируется молча; добавлен regression test.
+- С отдельного разрешения группа преобразована и настроена; три доставки подтверждены.
+- Реальный restart setup без дублей; owner /settings доставил рабочую панель.
+- Командный обработчик вынесен в скрытый временный процесс на четыре часа.
+
+Обработчик команд использует официальный Bot API long polling, независимо от
+полного gift polling >=30s. Живая кнопка 30s подтвердилась за 2,305s (n=1).
+Последний полный запуск: 339 tests PASS, Ruff/pip check PASS. Текущий временный
+процесс команд автоматически завершится в 01:40 МСК 17.11.2026.

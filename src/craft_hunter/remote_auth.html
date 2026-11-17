@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Craft Hunter — локальная авторизация</title>
+<style nonce="{{NONCE}}">
+body{font:17px/1.5 system-ui,sans-serif;margin:0;background:#f4f6fa;color:#142235}
+main{max-width:480px;margin:24px auto;padding:24px;background:white;border-radius:16px}
+h1{font-size:25px;line-height:1.2}label{display:block;margin-top:16px}input,button{font:inherit;
+box-sizing:border-box;min-height:48px;width:100%;padding:10px;margin-top:5px;border:1px solid #78869a;
+border-radius:8px}button{background:#164fc6;color:white;margin-top:20px;cursor:pointer}
+button:disabled{opacity:.55;cursor:wait}input:focus,button:focus{outline:3px solid #9dc2ff}
+.note{font-size:15px;color:#46576d}.stop{background:#fff;color:#9d2222;border-color:#9d2222}
+[hidden]{display:none!important}@media(max-width:520px){main{margin:0;border-radius:0;padding:22px}}
+</style>
+<main><h1>Вход на HOME-PC</h1>
+<p class="note">Официальный Telegram MTProto для вашего Craft Hunter. Данные обрабатываются HOME-PC;
+HTTPS проходит через Cloudflare. В чат ничего вводить не нужно.</p>
+<p id="status" role="status" aria-live="polite">Проверяем защищённое соединение. Держите эту страницу открытой 30 секунд…</p>
+<form id="credentials" hidden autocomplete="off">
+<p class="note" id="credentials-hint">Реквизиты своего приложения: my.telegram.org → API development tools.</p>
+<label class="manual-credential">API ID<input name="api_id" inputmode="numeric" autocomplete="off" required maxlength="10"></label>
+<label class="manual-credential">API hash<input name="api_hash" type="password" autocomplete="off" required maxlength="32"></label>
+<label>Ваш номер Telegram<input name="phone" type="tel" autocomplete="off" placeholder="+79001234567" required maxlength="16"></label>
+<button>Запросить код один раз</button></form>
+<form id="code" hidden autocomplete="off"><label>Код из Telegram
+<input name="code" type="password" inputmode="numeric" autocomplete="off" required maxlength="64"></label>
+<p class="note">Не запрашивайте другой код во время этого входа. При потере связи не отправляйте его повторно.</p>
+<button>Подтвердить код</button></form>
+<form id="password" hidden autocomplete="off"><label>Пароль двухэтапной проверки
+<input name="password" type="password" autocomplete="off" required maxlength="512"></label>
+<button>Завершить вход</button></form>
+<button id="abort" class="stop">Отменить и закрыть доступ</button>
+<p class="note">Срок доступа — до 15 минут. После входа интерфейс закроется автоматически.
+Сессия шифруется Windows DPAPI на HOME-PC. Никаких покупок или сообщений владельцам.</p></main>
+<script nonce="{{NONCE}}">
+'use strict';
+const csrf='{{CSRF}}', status=document.getElementById('status');
+const forms=Array.from(document.forms);let busy=false, stopped=false;
+function show(stage){for(const form of forms)form.hidden=form.id!==stage;}
+function setCredentialsMode(local){for(const label of document.querySelectorAll('.manual-credential')){
+label.hidden=local;const input=label.querySelector('input');input.disabled=local;input.required=!local;}
+document.getElementById('credentials-hint').textContent=local?
+'Реквизиты вашего приложения будут прочитаны локально на HOME-PC.':'Реквизиты своего приложения: my.telegram.org → API development tools.';}
+function fail(){stopped=true;show('');status.textContent='Соединение закрыто или не прошло проверку. '
++'Ничего не отправляйте повторно. Вернитесь в ChatGPT для проверки результата.';}
+async function request(path, body){const options={credentials:'same-origin',cache:'no-store',redirect:'error'};
+if(body){options.method='POST';options.headers={'Content-Type':'application/json','X-CSRF-Token':csrf};
+options.body=JSON.stringify(body);for(const key of Object.keys(body))body[key]='';}
+const response=await fetch(path,options);if(!response.headers.get('content-type')?.includes('application/json'))throw Error();
+const data=await response.json();if(response.status>=500||response.status===401)throw Error();return data;}
+for(const form of forms)form.addEventListener('submit',async event=>{event.preventDefault();if(busy||stopped)return;
+busy=true;const payload=Object.fromEntries(new FormData(form));payload.action=form.id;form.reset();
+for(const button of document.querySelectorAll('form button'))button.disabled=true;
+try{const result=await request('/action',payload);if(result.stage==='complete'){stopped=true;show('');
+status.textContent='Сессия сохранена на HOME-PC. Временный доступ закрывается; испытания выполнятся локально.';}
+else if(result.stage==='closed'){fail();}else{show(result.stage);status.textContent=result.error?
+'Данные не приняты. Проверьте текущий этап; число попыток ограничено.':
+(result.stage==='password'?'Введите пароль 2FA.':'Введите код из официального приложения Telegram.');}}
+catch{fail();}finally{busy=false;for(const button of document.querySelectorAll('form button'))button.disabled=false;}});
+document.getElementById('abort').addEventListener('click',async()=>{try{await request('/abort',{});}finally{fail();}});
+async function poll(){if(stopped)return;if(!busy){try{const result=await request('/state');
+if(result.stage==='closed'){fail();return;}if(result.connection_checked){setCredentialsMode(result.local_credentials);show(result.stage);
+if(result.stage==='credentials')status.textContent=result.local_credentials?
+'Соединение проверено. Введите свой номер Telegram.':'Соединение проверено. Введите реквизиты своего приложения.';}}
+catch{fail();return;}}setTimeout(poll,5000);}poll();
+</script></html>
