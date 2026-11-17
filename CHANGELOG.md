@@ -1,5 +1,19 @@
 # Изменения
 
+## 2026-11-17 — приоритет крафт-охоты
+
+- Разработка флиппинга приостановлена, модули сохранены.
+- Строгие owner statuses и account-specific free-contact gate; Stars>=1, bot/community,
+  unknown/deleted/stale/mismatched owner исключены до допуска к рыночному решению.
+- Повторный guard после rate/worker ожиданий перед HTTP; transient server/network
+  errors остаются pending, истёкшие craft windows не вызывают новые RPC.
+- Новый bounded craft-model discovery и пятиобъектная динамическая входная выборка:
+  109 реальных RPC,0 ошибок,10 исторических crafted ID,0 свежих событий.
+- Живой strict profile audit5gifts:4 paid одного человека/1 wallet, free owners0.
+- MRKT штатный UI проверен без токенов API:HTTP200/empty DOM; добавлена безопасная диагностика.
+- Portals cache:20quotes,2 HTTP за серию, повтор из SQLite0.562ms.
+- 574 tests PASS, независимый review и текущие ограничения в CRAFT_PRIORITY_REPORT.md.
+
 ## 2026-11-17 — дополнительная исследовательская приёмка
 
 - Run/lifetime metrics разделены; monitor больше не смешивает старые запросы с новым окном.

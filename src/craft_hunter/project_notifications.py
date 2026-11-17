@@ -19,16 +19,14 @@ class ProjectNotifier:
             return "failed", "historical_signal_filtered"
         if not 0 <= time.time() - event["detected_at"] <= 120:
             return "stale", "observation_expired"
-        status = {
-            "public_id_username": "username_verified",
-            "public_id_no_username": "owner_peer_verified",
-            "public_id_entity_unavailable": "owner_peer_verified",
-        }.get(gift.owner["status"], gift.owner["status"])
+        status = gift.owner["status"]
         evidence = CraftEligibility(
             gift.crafted and not gift.burned,
             True,
             status,
             getattr(gift, "listing_status", "unknown"),
+            current_gift=gift,
+            event=event,
         )
         if not evidence.eligible:
             return "failed", "craft_owner_or_unlisted_evidence_missing"
@@ -36,10 +34,13 @@ class ProjectNotifier:
         from .bot_setup import load_identity
 
         identity = load_identity(self.config.bot_vault)
+        if gift.contact_evidence["observer_id"] != identity.owner_id:
+            return "failed", "observer_identity_mismatch"
         text = (
             f"Craft Hunter: {event['kind']}\nhttps://t.me/nft/{gift.slug}\n"
             f"Владелец: {gift.owner.get('profile_url') or status}\n"
-            "Время крафта неизвестно; возможность личного сообщения не проверена."
+            "Свежесть крафта подтверждена ограниченным интервалом наблюдения.\n"
+            "Условия контакта для нашего аккаунта проверены: 0 Stars. Доставка DM не тестировалась."
         )
         with Store(Path(self.config.bot_vault).parent / "bot.sqlite3") as db:
             transport = DedicatedBotTransport(identity, db)

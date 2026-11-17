@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import pytest
 
+from craft_hunter.dedicated_bot import DispatchGuardRejected
 from craft_hunter.forum import CraftEligibility, ForumError, ForumRouter
 from craft_hunter.storage import Store
 
@@ -53,6 +54,11 @@ class TelegramFixture:
 
     def writes(self, method):
         return [parameters for name, parameters in self.calls if name == method]
+
+    async def call_guarded(self, method, parameters, guard):
+        if guard() is not True:
+            raise DispatchGuardRejected("dispatch_guard_rejected")
+        return await self.call(method, parameters)
 
 
 def router(store, transport, chat_id=CHAT):
@@ -228,7 +234,9 @@ def test_craft_requires_fresh_craft_verified_owner_and_unlisted(tmp_path):
             with pytest.raises(ForumError, match="craft_ineligible"):
                 asyncio.run(routes.send("craft", "gift", "craft-1", craft=item))
         assert not api.writes("sendMessage")
-        assert asyncio.run(routes.send("craft", "gift", "craft-1", craft=evidence)).status == "sent"
+        with pytest.raises(ForumError, match="craft_ineligible"):
+            asyncio.run(routes.send("craft", "gift", "craft-1", craft=evidence))
+        assert not api.writes("sendMessage")
 
 
 def test_dedupe_key_cannot_be_reused_with_different_content_or_route(tmp_path):

@@ -1,5 +1,10 @@
 # Craft Hunter: project rules
 
+- Current user priority17.11: fresh craft hunting and only verified free human owners.
+- Active flipping development is paused; preserve its existing modules and runtime data.
+- Never label historical crafted or first_seen as a fresh unknown craft. MRKT browser
+  access is DOM-only; no auth-token extraction or standalone closed-API calls.
+
 - Continue the existing project; preserve the protected session and runtime state.
 - Desktop layout: edit `1_working`; `2_github` is a clean managed source export;
   `3_run` holds the installed wheel and the only physical data directory.

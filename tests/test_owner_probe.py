@@ -46,6 +46,23 @@ def test_public_profile_owner_is_raw_peer_and_contact_is_not_message_delivery():
     assert len(reader.calls) == 4
 
 
+def test_probe_exposes_strict_policy_and_unknown_observer_never_becomes_free():
+    from test_owner_policy import observer
+
+    current = observer(observed_at=time.time())
+    (row,) = asyncio.run(
+        profile_sample(
+            Reader(), "owner_public", premium=False, limit=3, contact_cache={}, observer=current
+        )
+    )
+    assert row["owner_eligibility"]["status"] == "HUMAN_CONTACTABLE_FREE"
+    assert row["owner_eligibility"]["observer_id"] == current["id"]
+    (unknown,) = asyncio.run(
+        profile_sample(Reader(), "owner_public", premium=False, limit=3, contact_cache={})
+    )
+    assert unknown["owner_eligibility"]["status"] == "CONTACT_UNKNOWN"
+
+
 @pytest.mark.parametrize(
     "changes",
     [{"direct_id": 902}, {"direct_owner": 43}, {"wallet": "public-wallet"}, {"burned": True}],
@@ -66,6 +83,7 @@ def test_direct_mismatch_invalidates_cached_free_contact(changes):
     )
     assert row["owner"]["status"] == "stale"
     assert not row["contact_conditions"]["can_attempt_without_payment"]
+    assert row["owner_eligibility"]["status"] == "STALE"
 
 
 def test_channel_profile_does_not_become_a_human_owner():

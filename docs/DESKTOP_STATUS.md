@@ -62,3 +62,16 @@ Portals key уже получен и защищён локально; получ
 для публичных проектов от5000 подписчиков; ключа нет. Актуальный полный итог —
 [SECOND_TASK_FINAL_REPORT](SECOND_TASK_FINAL_REPORT.md). Это ограничение доступа,
 а не ожидание автоматического одобрения. Повторный вход пользователя не требуется.
+
+## Крафт-охота: текущий этап17.11
+
+Флиппинг сохранён, активная разработка приостановлена. Строгий FREE-human gate и
+защита native dispatch реализованы;574 tests PASS, независимый review принят.
+109RPC discovery/600s:10 historical/0 fresh.5 реальных подарков:0 free owners.
+MRKT UI empty, Portals cache измерен. Полный итог: [CRAFT_PRIORITY_REPORT](CRAFT_PRIORITY_REPORT.md).
+Установка и последний GitHub CI проверяются отдельно после публикации.
+
+Установка нового этапа выполнена:45 модулей3_run совпадают с1_working; реальный
+installed owner smoke5RPC исключил PAID_MESSAGES. Bot heartbeat listening, процесс
+команд запущен на12 часов. Bounded gift/discovery опыт завершён; global monitor
+не заявлен. PR#9 и Actions содержат отдельный проверяемый результат серверного CI.

@@ -4,12 +4,16 @@ import logging
 import math
 import sqlite3
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from telethon import errors, functions, types
 
 from .engine import Engine
+from .forum import CraftEligibility
 from .models import as_dict, inspect_gift, peer_identity
+from .owner_policy import evaluate_contact_owner
+from .owners import normalize_owner
 from .project_notifications import ProjectNotifier
 from .scheduler import PollScanner
 from .transport import FLOOD_WAIT_ERRORS
@@ -19,6 +23,14 @@ logger = logging.getLogger("craft_hunter")
 
 def log(event, **fields):
     logger.info(json.dumps({"at": time.time(), "event": event} | fields, ensure_ascii=False))
+
+
+def craft_event_expired(event, now):
+    field = {"confirmed_transition": "window_start", "confirmed_service_event": "service_time"}.get(
+        event.get("kind")
+    )
+    at = event.get(field) if field else None
+    return not (type(at) in (int, float) and math.isfinite(at) and 0 <= now - at <= 120)
 
 
 class Monitor:
@@ -77,10 +89,19 @@ class Monitor:
 
     async def inspect(self, slug):
         envelope = await self.reader.call(functions.payments.GetUniqueStarGiftRequest(slug))
+        observed_at = time.time()
         gift = inspect_gift(envelope)
         if gift.slug.casefold() != slug.casefold():
             raise ValueError("Server returned unexpected gift slug")
-        return gift
+        raw = as_dict(envelope)
+        owner = normalize_owner(
+            raw["gift"],
+            raw.get("users") or [],
+            raw.get("chats") or [],
+            observed_at=observed_at,
+            now=time.time(),
+        )
+        return replace(gift, owner=owner)
 
     async def verify_candidate(self, candidate):
         gift = await self.inspect(candidate["slug"])
@@ -110,6 +131,9 @@ class Monitor:
             return
         if not self.store.claim_delivery(event["event_key"]):
             return
+        if craft_event_expired(event, time.time()):
+            self.store.delivery(event["event_key"], "stale", "craft_window_expired")
+            return
         try:
             current = await self.inspect(event["slug"])
         except asyncio.CancelledError:
@@ -128,6 +152,44 @@ class Monitor:
             self.store.delivery(event["event_key"], "stale", "gift_state_changed")
             return
         self.store.refresh_owner(event["event_key"], current, time.time())
+        try:
+            contact = await evaluate_contact_owner(self.reader, current.owner, raise_transient=True)
+        except asyncio.CancelledError:
+            self.store.delivery(event["event_key"], "pending", "contact_inspection_interrupted")
+            raise
+        except (errors.RPCError, OSError, TimeoutError, ValueError) as exc:
+            self.store.delivery(event["event_key"], "pending", type(exc).__name__)
+            raise
+        current = replace(current, contact_evidence=contact)
+        if contact["status"] != "HUMAN_CONTACTABLE_FREE":
+            self.store.delivery(event["event_key"], "failed", contact["status"])
+            return
+        eligibility = CraftEligibility(
+            current.crafted,
+            True,
+            current.owner["status"],
+            current.listing_status,
+            current_gift=current,
+            event=event,
+        )
+        if not eligibility.eligible:
+            self.store.delivery(event["event_key"], "failed", "craft_evidence_missing")
+            return
+        try:
+            current, reason = await self._final_delivery_gift(current, event, eligibility)
+        except asyncio.CancelledError:
+            self.store.delivery(event["event_key"], "pending", "final_inspection_interrupted")
+            raise
+        except (errors.RPCError, OSError, TimeoutError, ValueError) as exc:
+            self.store.delivery(event["event_key"], "pending", type(exc).__name__)
+            raise
+        if current is None:
+            status = (
+                "stale" if reason in {"gift_or_owner_changed", "observer_changed"} else "failed"
+            )
+            self.store.delivery(event["event_key"], status, reason)
+            return
+        self.store.refresh_owner(event["event_key"], current, time.time())
         self.store.delivery(event["event_key"], "sending")
         try:
             status, detail = await self.sender(current, event)
@@ -138,6 +200,39 @@ class Monitor:
             event["event_key"], status, detail, time.time() if status == "sent" else None
         )
         log("notification", status=status)
+
+    async def _final_delivery_gift(self, current, event, eligibility):
+        final = await self.inspect(event["slug"])
+        if (
+            not final.crafted
+            or final.burned
+            or final.id != current.id
+            or final.fingerprint != current.fingerprint
+            or final.owner.get("id") != current.owner.get("id")
+            or final.owner.get("peer_type") != current.owner.get("peer_type")
+        ):
+            return None, "gift_or_owner_changed"
+        contact = current.contact_evidence
+        final_contact = await evaluate_contact_owner(self.reader, final.owner, raise_transient=True)
+        if final_contact["status"] != "HUMAN_CONTACTABLE_FREE":
+            return None, final_contact["status"]
+        if (
+            final_contact["observer_id"] != contact["observer_id"]
+            or final_contact["observer_premium"] is not contact["observer_premium"]
+        ):
+            return None, "observer_changed"
+        final = replace(
+            final,
+            contact_evidence=final_contact,
+            listing_status=current.listing_status,
+            listing_evidence=current.listing_evidence,
+            valuation_evidence=current.valuation_evidence,
+        )
+        if not replace(
+            eligibility, current_gift=final, owner_status=final.owner["status"]
+        ).eligible:
+            return None, "final_evidence_expired"
+        return final, None
 
     async def scan_one(self):
         if time.monotonic() >= self.settings_at:

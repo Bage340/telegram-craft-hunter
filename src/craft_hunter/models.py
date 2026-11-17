@@ -90,6 +90,10 @@ class Gift:
     burned: bool
     attributes: list[dict]
     owner: dict
+    contact_evidence: dict | None = None
+    listing_status: str = "unknown"
+    listing_evidence: dict | None = None
+    valuation_evidence: dict | None = None
 
     @property
     def fingerprint(self) -> str:
@@ -97,7 +101,10 @@ class Gift:
         return hashlib.sha256(data).hexdigest()[:24]
 
     def to_dict(self) -> dict:
-        return asdict(self) | {
+        # Typed market inputs remain transient; persisted results are not reusable approvals.
+        data = asdict(self)
+        data.pop("valuation_evidence", None)
+        return data | {
             "fingerprint": self.fingerprint,
             "url": f"https://t.me/nft/{self.slug}",
         }

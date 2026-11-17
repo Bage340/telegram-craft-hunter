@@ -18,12 +18,13 @@ from .contact_check import check_contact
 from .instance import InstanceLock
 from .main import client_for
 from .models import peer_identity
+from .owner_policy import assess_owner, observer_is_current, read_observer
 from .owners import normalize_owner
 from .transport import BudgetExhausted, Reader
 from .vault import restrict_directory
 
 
-async def profile_sample(reader, name, *, premium, limit, contact_cache):
+async def profile_sample(reader, name, *, premium, limit, contact_cache, observer=None):
     resolved = await reader.call(functions.contacts.ResolveUsernameRequest(name))
     if not isinstance(resolved.peer, types.PeerUser):
         return [{"source_profile": name, "status": "not_user_profile"}]
@@ -79,6 +80,8 @@ async def profile_sample(reader, name, *, premium, limit, contact_cache):
                 row["owner_changed"] = True
                 owner = row["owner"] = owner | {"status": "stale", "can_message": False}
         key = (owner.get("peer_type"), owner.get("id"))
+        if observer:
+            key += (observer.get("id"), observer.get("premium"))
         eligible_owner = (
             owner.get("status") in {"owner_peer_verified", "username_verified"}
             and 0 <= time.time() - owner["observed_at"] <= 30
@@ -92,17 +95,25 @@ async def profile_sample(reader, name, *, premium, limit, contact_cache):
             if owner.get("id"):
                 contact_cache[key] = cached
         row["contact_conditions"] = cached
+        row["owner_eligibility"] = assess_owner(owner, cached, observer or {}, now=time.time())
         rows.append(row)
     return rows or [{"source_profile": name, "status": "no_unique_gifts_in_bounded_page"}]
 
 
-async def collect_profiles(reader, profiles, *, premium, limit):
+async def collect_profiles(reader, profiles, *, premium, limit, observer=None):
     rows, cache = [], {}
     for name in profiles:
         try:
+            if observer is not None and not observer_is_current(observer, now=time.time()):
+                observer = await read_observer(reader)
             rows.extend(
                 await profile_sample(
-                    reader, name, premium=premium, limit=limit, contact_cache=cache
+                    reader,
+                    name,
+                    premium=observer.get("premium", premium) if observer else premium,
+                    limit=limit,
+                    contact_cache=cache,
+                    observer=observer,
                 )
             )
         except (errors.FloodWaitError, errors.FloodPremiumWaitError):
@@ -130,24 +141,22 @@ async def run(config, profiles, *, limit):
                 client,
                 store,
                 interval=max(2, config.interval),
-                budget=1 + len(profiles) * (limit + 3),
+                budget=1 + len(profiles) * (limit + 4),
             )
             try:
                 await asyncio.wait_for(client.connect(), 20)
                 if not await client.is_user_authorized():
                     raise ValueError("Existing session is not authorized")
-                me = (await reader.call(functions.users.GetUsersRequest([types.InputUserSelf()])))[
-                    0
-                ]
-                if me.bot:
-                    raise ValueError("User session required")
+                observer = await read_observer(reader)
+                if not observer_is_current(observer, now=time.time()):
+                    raise ValueError("Verified current user session required")
                 rows = await collect_profiles(
-                    reader, profiles, premium=bool(me.premium), limit=limit
+                    reader, profiles, premium=observer["premium"], limit=limit, observer=observer
                 )
                 return {
                     "rows": rows,
                     "explicit_reads": reader.calls,
-                    "observer_premium": bool(me.premium),
+                    "observer_premium": observer["premium"],
                     "messages_sent": 0,
                 }
             finally:
@@ -186,6 +195,16 @@ def main():
                     "owner_states": dict(Counter(r["owner"]["status"] for r in gifts)),
                     "contact_conditions": dict(
                         Counter(r["contact_conditions"]["status"] for r in gifts)
+                    ),
+                    "strict_owner_statuses": dict(
+                        Counter(r["owner_eligibility"]["status"] for r in gifts)
+                    ),
+                    "unique_free_humans": len(
+                        {
+                            r["owner"]["id"]
+                            for r in gifts
+                            if r["owner_eligibility"]["status"] == "HUMAN_CONTACTABLE_FREE"
+                        }
                     ),
                     "profile_results": [r["status"] for r in result["rows"] if "status" in r],
                     "messages_sent": 0,

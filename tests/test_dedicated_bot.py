@@ -112,3 +112,33 @@ def test_long_poll_http_timeout_exceeds_server_hold(tmp_path, monkeypatch):
         t = DedicatedBotTransport(BotIdentity("Craft_Hunter_bot", "12345:" + "x" * 30, 77), db)
         t._request("getUpdates", {"timeout": 30})
     assert captured == [45]
+
+
+def test_guard_is_rechecked_inside_worker_before_http_dispatch(tmp_path, monkeypatch):
+    import craft_hunter.dedicated_bot as native
+
+    current, dispatched, guard_times = [29.5], [], []
+
+    async def queued_worker(function, *args):
+        current[0] += 1
+        return function(*args)
+
+    async def no_sleep(_):
+        return
+
+    def guard():
+        guard_times.append(current[0])
+        return current[0] <= 30
+
+    monkeypatch.setattr(native.asyncio, "to_thread", queued_worker)
+    monkeypatch.setattr(native.asyncio, "sleep", no_sleep)
+    with Store(tmp_path / "db") as store:
+        transport = DedicatedBotTransport(
+            BotIdentity("Craft_Hunter_bot", "22:" + "x" * 30, 11), store
+        )
+        transport.verified = True
+        transport._request = lambda *args: dispatched.append(args)
+        with pytest.raises(ValueError, match="dispatch_guard_rejected"):
+            asyncio.run(transport.call_guarded("sendMessage", {"chat_id": 11}, guard))
+    assert guard_times == [29.5, 30.5]
+    assert dispatched == []
