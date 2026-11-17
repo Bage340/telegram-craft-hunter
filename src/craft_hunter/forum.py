@@ -1,12 +1,25 @@
 """Durable forum routing with an injected Bot API transport; no credential access."""
 
 import hashlib
+import json
 import math
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
+from .contact_check import _fresh
+from .dedicated_bot import DispatchGuardRejected
+from .models import Gift
+from .owner_policy import contact_is_current
 from .storage import Store
+from .valuation import (
+    GiftTraits,
+    MarketEvidence,
+    ValuationPolicy,
+    ValuationResult,
+    score_opportunity,
+)
 
 Purpose = Literal["craft", "flipping", "control"]
 TOPICS: dict[Purpose, str] = {
@@ -19,6 +32,10 @@ TOPICS: dict[Purpose, str] = {
 class ForumTransport(Protocol):
     async def call(self, method: str, parameters: dict) -> dict:
         """Return a Bot API envelope without retrying mutation requests."""
+        ...
+
+    async def call_guarded(self, method: str, parameters: dict, guard: Callable[[], bool]) -> dict:
+        """Check guard after all waits and again immediately before HTTP dispatch."""
         ...
 
 
@@ -34,10 +51,13 @@ class CraftEligibility:
     fresh: bool
     owner_status: str
     listing_status: str
+    current_gift: Gift | None = None
+    event: dict | None = None
 
     @property
     def eligible(self) -> bool:
-        return (
+        gift, now = self.current_gift, time.time()
+        if not (
             self.crafted is True
             and self.fresh is True
             and self.owner_status
@@ -47,7 +67,105 @@ class CraftEligibility:
                 "username_verified",
             }
             and self.listing_status == "unlisted"
+            and isinstance(gift, Gift)
+            and gift.crafted
+            and not gift.burned
+            and gift.owner.get("status") == self.owner_status
+            and gift.listing_status == "unlisted"
+        ):
+            return False
+        contact = gift.contact_evidence
+        if not isinstance(contact, dict) or not contact_is_current(
+            contact,
+            gift.owner,
+            observer_id=contact.get("observer_id"),
+            observer_premium=contact.get("observer_premium"),
+            now=now,
+        ):
+            return False
+        if not self._fresh_craft(now) or not self._bound(gift.listing_evidence, gift, now):
+            return False
+        listing = gift.listing_evidence
+        if listing.get("status") != "unlisted" or listing.get("scope") != "current_gift":
+            return False
+        return self._profitable(gift, now)
+
+    def _fresh_craft(self, now):
+        event = self.event
+        if not isinstance(event, dict) or not _fresh(event.get("verified_at"), now):
+            return False
+        gift = self.current_gift
+        if event.get("slug") != gift.slug:
+            return False
+        try:
+            payload = json.loads(event.get("payload", ""))
+        except (TypeError, ValueError):
+            return False
+        if (
+            not isinstance(payload, dict)
+            or payload.get("id") != gift.id
+            or payload.get("fingerprint") != gift.fingerprint
+        ):
+            return False
+        if event.get("kind") == "confirmed_service_event":
+            return _recent(event.get("service_time"), now, 120)
+        if event.get("kind") != "confirmed_transition":
+            return False
+        start, end = event.get("window_start"), event.get("window_end")
+        return (
+            _recent(start, now, 120)
+            and _recent(end, now, 120)
+            and start <= end <= event["verified_at"]
         )
+
+    @staticmethod
+    def _bound(evidence, gift, now):
+        return (
+            isinstance(evidence, dict)
+            and evidence.get("gift_id") == gift.id
+            and evidence.get("fingerprint") == gift.fingerprint
+            and evidence.get("owner_id") == gift.owner.get("id")
+            and isinstance(evidence.get("source"), str)
+            and bool(evidence["source"].strip())
+            and _fresh(evidence.get("observed_at"), now)
+        )
+
+    def _profitable(self, gift, now):
+        evidence = gift.valuation_evidence
+        if not self._bound(evidence, gift, now):
+            return False
+        traits, market, policy, result = (
+            evidence.get(k) for k in ("traits", "market", "policy", "result")
+        )
+        if not (
+            type(traits) is GiftTraits
+            and type(market) is MarketEvidence
+            and type(policy) is ValuationPolicy
+            and type(result) is ValuationResult
+        ):
+            return False
+        attributes = {a["type"]: a for a in gift.attributes}
+        model = attributes.get("StarGiftAttributeModel", {})
+        backdrop = attributes.get("StarGiftAttributeBackdrop", {})
+        if (
+            (traits.collection_id, traits.model_id, traits.backdrop_id, traits.number)
+            != (gift.gift_id, str(model.get("id")), str(backdrop.get("id")), gift.num)
+            or traits.crafted is not True
+            or traits.craft_rarity != str(model.get("rarity", "")).upper()
+        ):
+            return False
+        checked = score_opportunity(traits, market, policy, now=now)
+        return (
+            checked == result
+            and result.status == "ACCEPT"
+            and result.tier in {"T1", "T2", "T3"}
+            and result.net_profit is not None
+            and result.net_profit > 0
+        )
+
+
+def _recent(at, now, max_age):
+    return type(at) in (int, float) and math.isfinite(at) and 0 <= now - at <= max_age
 
 
 @dataclass(frozen=True)
@@ -225,13 +343,22 @@ class ForumRouter:
         *,
         craft: CraftEligibility | None = None,
     ) -> DeliveryResult:
-        if purpose == "craft" and (not isinstance(craft, CraftEligibility) or not craft.eligible):
+        if purpose == "craft" and not self._craft_allowed(craft):
             raise ForumError("craft_ineligible")
-        return await self._send(purpose, text, dedupe_key)
+        return await self._send(purpose, text, dedupe_key, craft=craft)
+
+    def _craft_allowed(self, craft):
+        return (
+            isinstance(craft, CraftEligibility)
+            and craft.eligible
+            and craft.current_gift.contact_evidence["observer_id"] == self.owner_user_id
+        )
 
     async def send_test(self, purpose: Purpose, dedupe_key: str) -> DeliveryResult:
         """Explicit setup diagnostic; cannot carry a gift signal or owner contact."""
-        return await self._send(purpose, "Craft Hunter: проверка доставки в тему.", dedupe_key)
+        return await self._send(
+            purpose, "Craft Hunter: проверка доставки в тему.", dedupe_key, diagnostic=True
+        )
 
     def _existing_delivery(self, dedupe_key: str, purpose: Purpose, content_hash: str):
         row = self.store.db.execute(
@@ -244,7 +371,15 @@ class ForumRouter:
             return DeliveryResult(row["status"], row["message_id"], row["error"])
         return None
 
-    async def _send(self, purpose: Purpose, text: str, dedupe_key: str) -> DeliveryResult:
+    async def _send(
+        self,
+        purpose: Purpose,
+        text: str,
+        dedupe_key: str,
+        *,
+        craft: CraftEligibility | None = None,
+        diagnostic=False,
+    ) -> DeliveryResult:
         row = self._topic(purpose)
         if row is None or row["status"] != "ready":
             raise ForumError("verified_topic_required")
@@ -257,6 +392,8 @@ class ForumRouter:
         if existing:
             return existing
         await self.verify_destination()
+        if purpose == "craft" and not diagnostic and not self._craft_allowed(craft):
+            raise ForumError("craft_ineligible")
         with self.store.db:
             claim = self.store.db.execute(
                 "INSERT OR IGNORE INTO forum_notifications VALUES(?,?,?,?,?,'uncertain',NULL,?,?)",
@@ -272,7 +409,10 @@ class ForumRouter:
             )
         if claim.rowcount != 1:
             return self._existing_delivery(dedupe_key, purpose, content_hash)
-        delivery = await self._send_claimed(row["thread_id"], text)
+        guard = (
+            (lambda: self._craft_allowed(craft)) if purpose == "craft" and not diagnostic else None
+        )
+        delivery = await self._send_claimed(row["thread_id"], text, guard=guard)
         with self.store.db:
             self.store.db.execute(
                 "UPDATE forum_notifications SET status=?,message_id=?,error=? "
@@ -281,17 +421,21 @@ class ForumRouter:
             )
         return delivery
 
-    async def _send_claimed(self, thread_id: int, text: str) -> DeliveryResult:
+    async def _send_claimed(self, thread_id: int, text: str, *, guard=None) -> DeliveryResult:
         try:
-            response = await self.transport.call(
-                "sendMessage",
-                {
-                    "chat_id": self.chat_id,
-                    "message_thread_id": thread_id,
-                    "text": text,
-                    "link_preview_options": {"is_disabled": True},
-                },
-            )
+            parameters = {
+                "chat_id": self.chat_id,
+                "message_thread_id": thread_id,
+                "text": text,
+                "link_preview_options": {"is_disabled": True},
+            }
+            if guard is None:
+                response = await self.transport.call("sendMessage", parameters)
+            else:
+                dispatch = getattr(self.transport, "call_guarded", None)
+                if not callable(dispatch):
+                    return DeliveryResult("failed", error="guarded_dispatch_required")
+                response = await dispatch("sendMessage", parameters, guard)
             result, status = self._result(response)
             if result and (
                 type(result.get("message_id")) is int
@@ -301,6 +445,8 @@ class ForumRouter:
                 and result.get("message_thread_id") == thread_id
             ):
                 return DeliveryResult("sent", result["message_id"])
+        except DispatchGuardRejected:
+            return DeliveryResult("failed", error="craft_ineligible_before_dispatch")
         except Exception:
             status = "uncertain"
         return DeliveryResult(status, error="send_not_acknowledged")

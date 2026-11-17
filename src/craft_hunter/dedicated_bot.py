@@ -8,6 +8,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from .bot_api import NoRedirect
@@ -87,6 +88,21 @@ class BotTransportError(ValueError):
     pass
 
 
+class DispatchGuardRejected(BotTransportError):
+    """The guarded mutation was rejected before any HTTP dispatch."""
+
+
+def _check_dispatch_guard(guard):
+    if guard is None:
+        return
+    try:
+        permitted = guard() is True
+    except Exception:
+        raise DispatchGuardRejected("dispatch_guard_rejected") from None
+    if not permitted:
+        raise DispatchGuardRejected("dispatch_guard_rejected")
+
+
 class DedicatedBotTransport:
     METHODS = {
         "getMe",
@@ -140,6 +156,18 @@ class DedicatedBotTransport:
             raise BotTransportError("network_or_response_outcome_unknown") from None
 
     async def call(self, method, parameters):
+        return await self._call(method, parameters)
+
+    async def call_guarded(self, method, parameters, guard: Callable[[], bool]):
+        if not callable(guard):
+            raise DispatchGuardRejected("dispatch_guard_rejected")
+        return await self._call(method, parameters, guard=guard)
+
+    def _guarded_request(self, method, parameters, guard):
+        _check_dispatch_guard(guard)
+        return self._request(method, parameters)
+
+    async def _call(self, method, parameters, *, guard=None):
         if method not in self.METHODS:
             raise BotTransportError("dedicated_identity_verification_required")
         validate_destination(self.identity, method, parameters)
@@ -153,19 +181,22 @@ class DedicatedBotTransport:
             if time.time() < self.store.get_state(self.gate, 0):
                 raise BotTransportError("shared_bot_cooldown")
             await asyncio.sleep(max(0, 1 - (time.monotonic() - self.last_request_at)))
+            _check_dispatch_guard(guard)
             self.last_request_at = time.monotonic()
             started = time.monotonic()
+            outcome = "completed_or_unknown"
             try:
-                result = await asyncio.to_thread(self._request, method, parameters)
+                result = await asyncio.to_thread(self._guarded_request, method, parameters, guard)
                 if not isinstance(result, dict):
                     raise BotTransportError("invalid_response")
                 if result.get("error_code") == 429:
                     self.store.set_state(self.gate, time.time() + retry_after(result) + 1)
                 return result
+            except DispatchGuardRejected:
+                outcome = "not_dispatched"
+                raise
             finally:
-                self.store.record_request(
-                    "bot." + method, "completed_or_unknown", time.monotonic() - started
-                )
+                self.store.record_request("bot." + method, outcome, time.monotonic() - started)
 
     async def verify_identity(self):
         async with self.verification_lock:

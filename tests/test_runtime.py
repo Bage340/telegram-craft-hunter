@@ -1,9 +1,13 @@
 import asyncio
 import json
+import time
 from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
+import pytest
+from telethon import errors, functions, types
+from test_craft_safety import eligible_gift
 from test_engine import raw, snap
 
 from craft_hunter.config import Config
@@ -18,6 +22,25 @@ class FakeReader:
 
     async def call(self, _):
         return {"gift": self.gift, "users": [{"id": 42, "username": "owner"}]}
+
+
+class EligibleReader:
+    async def call(self, request):
+        if type(request) is functions.users.GetUsersRequest:
+            return [types.User(7, is_self=True)]
+        assert type(request) is functions.users.GetRequirementsToContactRequest
+        return [types.RequirementToContactEmpty()]
+
+
+def eligible_monitor(config, db, sender):
+    gift = eligible_gift(time.time())
+    monitor = Monitor(config, db, EligibleReader(), sender=sender)
+
+    async def inspect(_):
+        return gift
+
+    monitor.inspect = inspect
+    return monitor, gift
 
 
 def test_attribute_background_work_does_not_take_half_of_scan_budget(tmp_path, monkeypatch):
@@ -106,7 +129,7 @@ def test_scan_then_same_service_event_never_double_notifies(tmp_path):
         assert len(db.pending_events()) == 1
 
 
-def test_owner_is_refreshed_before_notification(tmp_path):
+def test_hidden_current_owner_is_blocked_before_injected_sender(tmp_path):
     async def scenario():
         sent = []
 
@@ -116,8 +139,8 @@ def test_owner_is_refreshed_before_notification(tmp_path):
 
         with Store(tmp_path / "db") as db:
             engine = Engine(db)
-            engine.observe(snap(), "scan", 1)
-            engine.observe(snap(crafted=True), "scan", 2)
+            engine.observe(snap(), "scan", time.time() - 1)
+            engine.observe(snap(crafted=True), "scan", time.time())
             monitor = Monitor(
                 replace(Config(), notify=True),
                 db,
@@ -125,12 +148,111 @@ def test_owner_is_refreshed_before_notification(tmp_path):
                 sender=notify,
             )
             await monitor.deliver(db.pending_events()[0])
-            assert sent[0]["status"] == "hidden"
+            assert sent == []
             event = db.events()[0]
-            assert event["delivery"] == "sent"
+            assert event["delivery"] == "failed"
             payload = json.loads(event["payload"])
             assert payload["owner_changed"] is True
             assert payload["owner_at_detection"]["id"] == 42
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("change", ["price", "observer", "owner", "wallet", "burned"])
+def test_final_changes_block_even_an_injected_sender(tmp_path, change):
+    async def scenario():
+        sent = []
+
+        async def notify(*_):
+            sent.append(1)
+            return "sent", None
+
+        class ChangedPriceReader(EligibleReader):
+            contact_reads = 0
+            observer_reads = 0
+
+            async def call(self, request):
+                if type(request) is functions.users.GetUsersRequest:
+                    self.observer_reads += 1
+                    if change == "observer" and self.observer_reads == 2:
+                        return [types.User(8, is_self=True)]
+                if type(request) is functions.users.GetRequirementsToContactRequest:
+                    self.contact_reads += 1
+                    if change == "price" and self.contact_reads == 2:
+                        return [types.RequirementToContactPaidMessages(1)]
+                return await super().call(request)
+
+        with Store(tmp_path / "db") as db:
+            monitor, gift = eligible_monitor(replace(Config(), notify=True), db, notify)
+            monitor.reader = ChangedPriceReader()
+            inspections = [0]
+
+            async def inspect(_):
+                inspections[0] += 1
+                if inspections[0] == 2:
+                    if change == "owner":
+                        return replace(gift, owner=gift.owner | {"id": 43})
+                    if change == "wallet":
+                        return replace(gift, owner={"status": "wallet_only"})
+                    if change == "burned":
+                        return replace(gift, burned=True)
+                return gift
+
+            monitor.inspect = inspect
+            engine = Engine(db)
+            engine.observe(replace(gift, crafted=False), "scan", time.time() - 1)
+            event = engine.observe(gift, "scan", time.time())
+            await monitor.deliver(event)
+            assert sent == []
+            expected = {"price": "PAID_MESSAGES", "observer": "observer_changed"}.get(
+                change, "gift_or_owner_changed"
+            )
+            assert db.events()[0]["error"] == expected
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("failed_read", ["observer", "contact"])
+@pytest.mark.parametrize("error_type", [OSError, TimeoutError, errors.RpcCallFailError])
+def test_transient_contact_failure_remains_pending_only_while_craft_is_fresh(
+    tmp_path, failed_read, error_type
+):
+    async def scenario():
+        sent = []
+
+        async def notify(*_):
+            sent.append(1)
+            return "sent", None
+
+        class FailingReader(EligibleReader):
+            calls = 0
+
+            async def call(self, request):
+                self.calls += 1
+                method = (
+                    functions.users.GetUsersRequest
+                    if failed_read == "observer"
+                    else functions.users.GetRequirementsToContactRequest
+                )
+                if type(request) is method:
+                    raise error_type("synthetic_offline_read_failure")
+                return await super().call(request)
+
+        with Store(tmp_path / "db") as db:
+            monitor, gift = eligible_monitor(replace(Config(), notify=True), db, notify)
+            monitor.reader = FailingReader()
+            engine = Engine(db)
+            engine.observe(replace(gift, crafted=False), "scan", time.time() - 1)
+            event = engine.observe(gift, "scan", time.time())
+            await monitor.guarded(lambda: monitor.deliver(event))
+            assert db.events()[0]["delivery"] == "pending"
+            assert sent == []
+            previous_calls = monitor.reader.calls
+            expired = event | {"window_start": time.time() - 121}
+            await monitor.deliver(expired)
+            assert db.events()[0]["delivery"] == "stale"
+            assert monitor.reader.calls == previous_calls
+            assert sent == []
 
     asyncio.run(scenario())
 
@@ -142,8 +264,8 @@ def test_changed_gift_is_not_sent_with_stale_info(tmp_path):
 
         with Store(tmp_path / "db") as db:
             engine = Engine(db)
-            engine.observe(snap(), "scan", 1)
-            engine.observe(snap(crafted=True), "scan", 2)
+            engine.observe(snap(), "scan", time.time() - 1)
+            engine.observe(snap(crafted=True), "scan", time.time())
             monitor = Monitor(
                 replace(Config(), notify=True),
                 db,
@@ -163,11 +285,9 @@ def test_uncertain_send_never_replayed(tmp_path):
 
         with Store(tmp_path / "db") as db:
             engine = Engine(db)
-            engine.observe(snap(), "scan", 1)
-            engine.observe(snap(crafted=True), "scan", 2)
-            monitor = Monitor(
-                replace(Config(), notify=True), db, FakeReader(raw(crafted=True)), sender=notify
-            )
+            monitor, gift = eligible_monitor(replace(Config(), notify=True), db, notify)
+            engine.observe(replace(gift, crafted=False), "scan", time.time() - 1)
+            engine.observe(gift, "scan", time.time())
             await monitor.deliver(db.pending_events()[0])
             assert db.events()[0]["delivery"] == "uncertain"
             assert db.pending_events() == []
@@ -182,11 +302,9 @@ def test_cancelled_send_is_immediately_uncertain(tmp_path):
 
         with Store(tmp_path / "db") as db:
             engine = Engine(db)
-            engine.observe(snap(), "scan", 1)
-            engine.observe(snap(crafted=True), "scan", 2)
-            monitor = Monitor(
-                replace(Config(), notify=True), db, FakeReader(raw(crafted=True)), sender=notify
-            )
+            monitor, gift = eligible_monitor(replace(Config(), notify=True), db, notify)
+            engine.observe(replace(gift, crafted=False), "scan", time.time() - 1)
+            engine.observe(gift, "scan", time.time())
             try:
                 await monitor.deliver(db.pending_events()[0])
             except asyncio.CancelledError:
@@ -207,11 +325,11 @@ def test_concurrent_delivery_is_atomically_claimed(tmp_path):
 
         with Store(tmp_path / "db") as first, Store(tmp_path / "db") as second:
             engine = Engine(first)
-            engine.observe(snap(), "scan", 1)
-            event = engine.observe(snap(crafted=True), "scan", 2)
             config = replace(Config(), notify=True)
-            a = Monitor(config, first, FakeReader(raw(crafted=True)), sender=notify)
-            b = Monitor(config, second, FakeReader(raw(crafted=True)), sender=notify)
+            a, gift = eligible_monitor(config, first, notify)
+            b, _ = eligible_monitor(config, second, notify)
+            engine.observe(replace(gift, crafted=False), "scan", time.time() - 1)
+            event = engine.observe(gift, "scan", time.time())
             await asyncio.gather(a.deliver(event), b.deliver(event))
             assert len(sent) == 1
 
@@ -237,8 +355,8 @@ def test_cancel_before_bot_send_returns_event_to_pending(tmp_path):
 
         with Store(tmp_path / "db") as db:
             engine = Engine(db)
-            engine.observe(snap(), "scan", 1)
-            event = engine.observe(snap(crafted=True), "scan", 2)
+            engine.observe(snap(), "scan", time.time() - 1)
+            event = engine.observe(snap(crafted=True), "scan", time.time())
             monitor = Monitor(replace(Config(), notify=True), db, CancelReader())
             try:
                 await monitor.deliver(event)

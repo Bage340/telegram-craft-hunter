@@ -89,3 +89,11 @@ scoring вызовов, wall=0,2228s, p50=22,0µs, p95=22,4µs, max=55,0µs.
 
 
 Owner callback в реальной control-теме через long polling без синхронизации: 2,305s, n=1. Это ответ кнопки настройки, не craft→alert.
+
+## Новый discovery/cache опыт17.11
+
+109RPC/600s,20циклов/5входных кандидатов,0errors/0fresh. GetUnique n105:
+p50=138.23ms,p90=340.52ms,p95=391.51ms. Это RTT, не craft→alert.
+Portals20ask: cold2.7426s/cache0.000562s/refresh после30s0.3475s, HTTP2за серию.
+MRKT200 emptyDOM — время обновления цен не измерено. Размеры выборок и границы:
+[CRAFT_PRIORITY_REPORT](CRAFT_PRIORITY_REPORT.md).

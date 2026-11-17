@@ -3,6 +3,8 @@
 import math
 from decimal import Decimal
 
+from telethon import types
+
 from .models import entity_username, peer_identity, validate_slug
 
 
@@ -17,6 +19,12 @@ def normalize_owner(gift, users, chats, *, observed_at, now, max_age=30):
         "contact": "unknown",
         "input_peer": None,
         "username_status": "unknown",
+        "entity_verified": False,
+        "entity_type": None,
+        "bot": None,
+        "deleted": None,
+        "min": None,
+        "actual_input_peer": None,
     }
     if not isinstance(gift, dict):
         return out
@@ -27,6 +35,9 @@ def normalize_owner(gift, users, chats, *, observed_at, now, max_age=30):
     out.update(
         host_not_owner=bool(gift.get("host_id")),
         released_by_not_owner=bool(gift.get("released_by")),
+        burned=bool(gift.get("burned")),
+        gift_id=str(gift.get("id", "")),
+        gift_slug=gift.get("slug"),
     )
     if gift.get("owner_address"):
         return out | {"status": "wallet_only", "wallet": gift["owner_address"]}
@@ -40,10 +51,18 @@ def normalize_owner(gift, users, chats, *, observed_at, now, max_age=30):
     entity = next(
         (x for x in (users if kind == "user" else chats) if x.get("id") == identity), None
     )
+    if entity:
+        out.update(
+            entity_type=entity.get("_"),
+            bot=bool(entity.get("bot")),
+            deleted=bool(entity.get("deleted")),
+            min=bool(entity.get("min")),
+        )
     if not entity or entity.get("min") or entity.get("_") in {"UserEmpty", "ChatEmpty"}:
         return out
     if entity.get("deleted") or entity.get("_", "").endswith("Forbidden"):
         return out | {"status": "unavailable", "contact": "unavailable"}
+    out["entity_verified"] = entity.get("_") == "User" if kind == "user" else True
     username, out["username_status"] = entity_username(entity)
     if username:
         out.update(
@@ -61,6 +80,8 @@ def normalize_owner(gift, users, chats, *, observed_at, now, max_age=30):
         and access_hash
     ):
         out["input_peer"] = {kind + "_id": identity, "access_hash": access_hash, "kind": kind}
+        if kind == "user":
+            out["actual_input_peer"] = types.InputPeerUser(identity, access_hash).to_dict()
     return out
 
 

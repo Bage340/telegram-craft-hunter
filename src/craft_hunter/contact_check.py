@@ -18,7 +18,7 @@ def _fresh(at, now):
     )
 
 
-def assess_contact(owner, evidence, *, requested_id, observed_at, now):
+def assess_contact(owner, evidence, *, requested_id, observed_at, now, observer_premium=None):
     out = {
         "owner_id": owner.get("id"),
         "status": "unknown",
@@ -64,7 +64,7 @@ def assess_contact(owner, evidence, *, requested_id, observed_at, now):
                 "stars_amount": paid,
                 "premium_also_required": evidence["contact_require_premium"] is True,
             }
-        if evidence["contact_require_premium"] is True:
+        if evidence["contact_require_premium"] is True and observer_premium is not True:
             return out | {"status": "premium_required"}
         return out | {"status": "free", "can_attempt_without_payment": True}
     if type(evidence) is types.RequirementToContactEmpty:
@@ -78,7 +78,7 @@ def assess_contact(owner, evidence, *, requested_id, observed_at, now):
     return out
 
 
-async def check_contact(reader, owner, *, observer_premium, clock=time.time):
+async def check_contact(reader, owner, *, observer_premium, clock=time.time, raise_transient=False):
     """Bulk-requirements method only for non-Premium; full info otherwise.
 
     Freely contactable is an official read result, not proof that a message was
@@ -111,9 +111,20 @@ async def check_contact(reader, owner, *, observer_premium, clock=time.time):
             evidence = response[0] if isinstance(response, list) and len(response) == 1 else None
     except (errors.FloodWaitError, errors.FloodPremiumWaitError):
         raise  # Reader's shared persisted gate governs all later requests.
-    except (errors.RPCError, OSError, TimeoutError):
+    except (OSError, TimeoutError, errors.ServerError):
+        if raise_transient:
+            raise
+        return result | {"status": "error", "reason": "contact_read_failed"}
+    except errors.RPCError:
         return result | {"status": "error", "reason": "contact_read_failed"}
     except (TypeError, ValueError, AttributeError):
         return result | {"reason": "contact_response_invalid"}
     at = clock()
-    return assess_contact(owner, evidence, requested_id=owner["id"], observed_at=at, now=at)
+    return assess_contact(
+        owner,
+        evidence,
+        requested_id=owner["id"],
+        observed_at=at,
+        now=at,
+        observer_premium=observer_premium,
+    )
