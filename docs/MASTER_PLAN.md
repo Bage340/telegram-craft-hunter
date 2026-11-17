@@ -1370,4 +1370,5 @@ MRKT unavailable; complete fees/routes/current execution не приняты.
 P3:100 реальных visual combinations/84 images; UNKNOWN без калибровки.
 Paper:20 реальных кандидатов, подходящих scope-bid0, accepted0; ложных обещаний прибыли нет.
 488 tests PASS; актуальная матрица и ограничения — STAGE_13_COMPLETION/DESKTOP_STATUS.
-GitHub source/CI/tasks подготовлены; remote privacy/push/Actions не подтверждены до device login.
+Приватный GitHub Bage340/telegram-craft-hunter создан, remote privacy/push подтверждены;
+6 задач объединены milestone v1.3 и назначены владельцу. Первый GitHub Actions CI — success.

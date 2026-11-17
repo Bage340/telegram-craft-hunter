@@ -1,5 +1,14 @@
 # Изменения
 
+### 17.11 — завершение приватной публикации
+
+- Создан приватный Bage340/telegram-craft-hunter, коммиты отправлены в main.
+- Оформлены6 исследовательских Issues с критериями, assignee, меткой и milestone v1.3.
+- Первый GitHub Actions CI44024893249 прошёл: тесты, Ruff check/format, pip check.
+- Повторная настройка локального Git credential helper теперь использует replace-all,
+  что предотвращает ошибку multiple values и накопление дубликатов; проверено2 циклами.
+- Дополнительных шагов Telegram/Portals от владельца не требуется.
+
 ## 2026-11-17 — реальные рынки и рабочий Desktop layout
 
 - Собственный бесплатный Portals Partner key в DPAPI; подтверждённые read-only config/ask/bid/purchase.

@@ -63,13 +63,14 @@ source и SHA-256 manifest после проверки реальных секр
 найденная независимым reviewer проблема удаления .git/config исправлена RED→GREEN.
 
 GitHub CLI уже авторизован под Bage340 (Windows keyring). Приватный репозиторий
-создан, isPrivate=true проверен;6 Issues и milestone оформлены. Для push файла
-CI ожидается отдельное право workflow; успешный push/CI до результата не заявляется.
+создан, isPrivate=true проверен;6 Issues и milestone оформлены. Дополнительное право
+workflow подтверждено, push в main выполнен. Первый серверный CI44024893249 — success:
+тесты, Ruff check/format и pip check. Секреты и пользовательская data на CI не передавались.
 Локальный Git и исходники подготовлены; publish_github.ps1 создаёт только
 `Bage340/telegram-craft-hunter` private, проверяет visibility до push и создаёт
 6 русскоязычных задач с дедупликацией. Публикация не выполняется в public origin.
 CI с закреплёнными SHA официальных checkout/setup-python проверяет Python3.13,
-pytest/Ruff/pip check. Его наличие в файле не означает успешный GitHub Actions run.
+pytest/Ruff/pip check; его реальный запуск и результат проверены через GitHub API.
 
 START запускает только обработчик команд/кнопок на12 часов. Автозагрузка,
 Windows-служба и туннель не устанавливались. Gift-монитор запускается отдельно

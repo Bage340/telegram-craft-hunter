@@ -15,7 +15,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $target '.git'))) {
 & git -C $target config user.name Bage340
 & git -C $target config core.autocrlf false
 & git -C $target config user.email '132162833+Bage340@users.noreply.github.com'
-& git -C $target config credential.https://github.com.helper ''
+& git -C $target config --replace-all credential.https://github.com.helper ''
 & git -C $target config --add credential.https://github.com.helper '!gh auth git-credential'
 $remote = & git -C $target remote get-url origin 2>$null
 if ($remote -and $remote -ne "https://github.com/$repo.git") { throw 'Unexpected origin; refusing publication' }

@@ -18,7 +18,8 @@
 
 - [x] Приватный [репозиторий](https://github.com/Bage340/telegram-craft-hunter) создан, privacy и владелец проверены.
 - [x] [6 задач](https://github.com/Bage340/telegram-craft-hunter/issues) с критериями, milestone и assignee оформлены.
-- [ ] Отправка коммитов и серверная CI-проверка после подтверждения дополнительного права workflow.
+- [x] Коммиты отправлены в main, дополнительное право workflow подтверждено.
+- [x] Первый серверный CI завершился success: pytest, Ruff, pip check.
 
 ## Открыто: исследовательская приёмка
 

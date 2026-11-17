@@ -10,9 +10,9 @@ Constraints: no financial operations; no secret/runtime exports; no other bot ch
 - [x] Implement tested source export, sensitive-file checks and deterministic manifest; add Russian README, task templates and CI.
 - [x] Verify no running project processes; move the existing project on the same volume, preserve old path through junction; move data once into runtime and verify hashes/SQLite.
 - [x] Build/install local wheel into isolated runtime environment; provide start, status and bounded experiment launchers.
-- [ ] Authenticate GitHub CLI, create a private repository only, commit inspected source, push and verify privacy/head; create Russian tasks linked to actual unfinished acceptance.
+- [x] Authenticate GitHub CLI, create a private repository only, commit inspected source, push and verify privacy/head; create Russian tasks linked to actual unfinished acceptance.
 - [x] Full pytest/Ruff/pip checks, scoped Aislop and independent review. Smoke-test runtime and bot delivery, document exact paths and limitations.
 
 Decision: preserve the old absolute path as a junction, rather than rewriting every private profile or duplicating sessions. Existing development virtualenv remains usable through this path. The clean source export never copies data, local profiles, logs or attachments.
 
-17.11: source review Important manifest finding reproduced and fixed with malicious .git/drive-relative/ADS and relative-target regressions. Runtime native PowerShell status/start/stop/restart and installed market/monitor checks succeeded. Remote GitHub requires device authorization; first device flow expired. Preserve local commits and do not claim remote publication.
+17.11: source review Important manifest finding reproduced and fixed with malicious .git/drive-relative/ADS and relative-target regressions. Runtime native PowerShell status/start/stop/restart and installed market/monitor checks succeeded. GitHub device authorization and workflow scope confirmed; private repository, push, six Issues and milestone verified. First CI44024893249 passed. Research acceptance remains separate from repository delivery.
