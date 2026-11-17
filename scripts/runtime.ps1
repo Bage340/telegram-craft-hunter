@@ -1,4 +1,4 @@
-param([ValidateSet('start','stop','status','market')][string]$Action = 'status')
+﻿param([ValidateSet('start','stop','status','market')][string]$Action = 'status')
 $ErrorActionPreference = 'Stop'
 $run = $PSScriptRoot
 $python = Join-Path $run '.venv\Scripts\python.exe'

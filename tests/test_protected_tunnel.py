@@ -172,13 +172,25 @@ def test_command_always_contains_email_gate_and_loopback(tmp_path):
     assert "TG_API_HASH" not in env and "BOT_TOKEN" not in env
 
 
-def test_diagnostic_verifies_binary_without_opening_tunnel(monkeypatch):
+def test_diagnostic_verifies_binary_without_opening_tunnel(monkeypatch, tmp_path):
+    import hashlib
+
+    import craft_hunter.protected_tunnel as module
+
+    binary = tmp_path / "offline-tool.fixture"
+    binary.write_bytes(b"known offline fixture; not an executable")
+    monkeypatch.setattr(module, "BINARY", binary)
+    monkeypatch.setattr(module, "SHA256", hashlib.sha256(binary.read_bytes()).hexdigest())
     def forbidden(*_, **__):
         raise AssertionError("diagnostic must not spawn tunnel")
 
     monkeypatch.setattr(subprocess, "Popen", forbidden)
     result = diagnostic()
     assert result["tunnel_opened"] is False
+    assert result["binary_sha256_verified"] is True
+    binary.write_bytes(b"tampered fixture")
+    with pytest.raises(module.TunnelError):
+        diagnostic()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows Job object")

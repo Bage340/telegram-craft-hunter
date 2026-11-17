@@ -1,4 +1,4 @@
-param()
+﻿param()
 $ErrorActionPreference = 'Stop'
 $work = Split-Path $PSScriptRoot -Parent
 $layout = Split-Path $work -Parent

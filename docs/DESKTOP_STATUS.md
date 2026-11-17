@@ -1,0 +1,47 @@
+# Состояние поставки — 17.11.2026
+
+## Локальный результат
+
+- Корень: `C:\Users\bage\Desktop\Telegram Craft Hunter`.
+- 1_working: разработка, утилиты, tests/docs и dev .venv.
+- 2_github: чистый управляемый экспорт и локальный Git, branch main.
+- 3_run: установленный wheel, отдельная .venv, launchers и единственный physical data.
+- Старый Documents path сохранён junction; повторная авторизация Telegram не понадобилась.
+- Первый локальный коммит: `93e98d5`. Последующие проверяются `git log --oneline` в2_github.
+
+Последняя проверка:488 pytest PASS в рабочем дереве и отдельно488 PASS на чистом
+экспорте без private data/cloudflared. Исправлен тест, который ранее зависел от
+локального скачанного бинарника: теперь offline fixture проверяет checksum и отказ
+после tampering, не запускает туннель. Ruff check/format и pip check проходят.
+
+Source preflight:0 совпадений реальных API hash/session/bot/Portals secrets,
+0 runtime-файлов в экспорте,0 private-файлов в wheel;9 SQLite quick_check=ok.
+При исходном переносе5 DPAPI hashes сохранились,199 snapshots сохранены.
+Исходные зашифрованные данные не отправлялись в GitHub.
+
+Aislop0.18.1 с локальным Ruff в PATH:80/100, security0, format/lint0, fixable0.
+1 error и22 warnings рассмотрены: error — false positive на трёх ограниченных
+попытках clipboard ввода; warnings — размеры существующих модулей, явный dispatch,
+фиксированные официальные URL и намеренный redaction. Это отдельный статический
+инструмент, а не утверждение об отсутствии любой возможной уязвимости.
+Независимый reviewer нашёл Important manifest-path defect; исправлен с RED→GREEN
+для .git/config, drive-relative, ADS, parent path и повторного relative export.
+
+Реальные start/status/idempotent start/stop/restart проверены. Windows PowerShell
+из CMD также проверен. Runtime запускается отдельно от dev-среды; обработчик
+команд ограничен12 часами. Он не является глобальным gift-монитором. Управленческий
+отчёт доставлен в тему «Управление», message11; рыночная диагностика — «Флиппинг»,
+message10. Проверки craft-темы5 и остальных тем6/7 выполнены ранее.
+
+## Что ещё требует владельца
+
+GitHub CLI не авторизован: первая попытка device flow истекла. Поэтому удалённый
+репозиторий, серверные Issues и успешный GitHub Actions run **пока не заявлены**.
+Только после входа Bage340 запускается private-only `scripts/publish_github.ps1`.
+Предусмотрены6 содержательных задач, проверка точного origin/владельца/private
+перед push и дедупликация Issues. Рабочая Git-история локально уже сохраняется.
+
+Portals key уже получен и защищён локально; получать/передавать его с телефона
+не требуется. Повторный Telegram login/QR и внешний туннель тоже не нужны.
+Открытые исследовательские критерии: [TASKS](TASKS.md). Подробный отчёт по второму
+заданию: [STAGE_13_COMPLETION](STAGE_13_COMPLETION.md).

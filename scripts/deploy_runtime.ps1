@@ -1,4 +1,4 @@
-param([switch]$Start)
+﻿param([switch]$Start)
 $ErrorActionPreference = 'Stop'
 $work = Split-Path $PSScriptRoot -Parent
 if ((Split-Path $work -Leaf) -ne '1_working') { throw 'Use the desktop 1_working checkout' }
@@ -12,16 +12,17 @@ $manifest = Get-Content (Join-Path $source 'SOURCE_MANIFEST.json') -Raw | Conver
 foreach ($entry in $manifest.sha256.PSObject.Properties) {
     $file = Join-Path $source $entry.Name
     if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne $entry.Value) { throw 'Export hash mismatch' }
+    if ((Get-FileHash -LiteralPath (Join-Path $work $entry.Name) -Algorithm SHA256).Hash.ToLowerInvariant() -ne $entry.Value) { throw 'Development source changed after export' }
 }
-& "$work\.venv\Scripts\python.exe" -m pip wheel --no-deps --wheel-dir $build $source
+& "$work\.venv\Scripts\python.exe" -m pip wheel --no-deps --wheel-dir $build $work
 if ($LASTEXITCODE -ne 0) { throw 'Wheel build failed; running bot was not stopped' }
 $wheel = Get-ChildItem -LiteralPath $build -Filter 'telegram_craft_hunter-*.whl' | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
 if (-not $wheel) { throw 'No built wheel found' }
 foreach ($old in @(Get-ChildItem -LiteralPath $run -Filter 'telegram_craft_hunter-*.whl')) {
-    $archive = Join-Path $run 'data\release-backups'
-    New-Item -ItemType Directory -Path $archive -Force | Out-Null
     $hash = (Get-FileHash -LiteralPath $old.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-    Copy-Item -LiteralPath $old.FullName -Destination (Join-Path $archive ($hash + '.whl'))
+    $archive = Join-Path $run ('data\release-backups\' + $hash)
+    New-Item -ItemType Directory -Path $archive -Force | Out-Null
+    Copy-Item -LiteralPath $old.FullName -Destination (Join-Path $archive $old.Name)
 }
 if (Test-Path -LiteralPath (Join-Path $run 'manage.ps1')) { & "$run\manage.ps1" -Action stop }
 if (-not (Test-Path -LiteralPath $python)) {

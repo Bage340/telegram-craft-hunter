@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 ROOT_FILES = {
     "AGENTS.md",
+    ".gitattributes",
     "pyproject.toml",
     "requirements.lock",
     "requirements-runtime.lock",

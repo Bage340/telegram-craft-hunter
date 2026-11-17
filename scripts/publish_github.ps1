@@ -1,4 +1,4 @@
-param([string]$Message = 'chore: сохранить проверенный этап Craft Hunter')
+﻿param([string]$Message = 'chore: сохранить проверенный этап Craft Hunter')
 $ErrorActionPreference = 'Stop'
 $repo = 'Bage340/telegram-craft-hunter'
 $work = Split-Path $PSScriptRoot -Parent
@@ -13,6 +13,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $target '.git'))) {
     if ($LASTEXITCODE -ne 0) { throw 'Git initialization failed' }
 }
 & git -C $target config user.name Bage340
+& git -C $target config core.autocrlf false
 & git -C $target config user.email '132162833+Bage340@users.noreply.github.com'
 & git -C $target config credential.https://github.com.helper ''
 & git -C $target config --add credential.https://github.com.helper '!gh auth git-credential'
