@@ -33,13 +33,18 @@ Aislop0.18.1 с локальным Ruff в PATH:80/100, security0, format/lint0,
 отчёт доставлен в тему «Управление», message11; рыночная диагностика — «Флиппинг»,
 message10. Проверки craft-темы5 и остальных тем6/7 выполнены ранее.
 
-## Что ещё требует владельца
+## GitHub: подтверждённая подготовка
 
-GitHub CLI не авторизован: первая попытка device flow истекла. Поэтому удалённый
-репозиторий, серверные Issues и успешный GitHub Actions run **пока не заявлены**.
-Только после входа Bage340 запускается private-only `scripts/publish_github.ps1`.
-Предусмотрены6 содержательных задач, проверка точного origin/владельца/private
-перед push и дедупликация Issues. Рабочая Git-история локально уже сохраняется.
+Вход GitHub CLI под Bage340 подтверждён, хранение — Windows keyring. Создан
+[репозиторий Bage340/telegram-craft-hunter](https://github.com/Bage340/telegram-craft-hunter),
+isPrivate=true, viewerPermission=ADMIN. Созданы6 [Issues](https://github.com/Bage340/telegram-craft-hunter/issues),
+назначены на владельца, объединены milestone «Этап v1.3 — доказательная приёмка»
+и меткой «исследование»; в каждом есть checklist приёмки.
+
+Для отправки подготовленного workflow запрошено дополнительное OAuth-право
+workflow. Пока оно не подтверждено и push не завершён, серверный commit/CI PASS
+не заявляются. Приватность и точный origin проверяются до любого push.
+Три первоначальных локальных коммита:93e98d5,0101412,f2771ef.
 
 Portals key уже получен и защищён локально; получать/передавать его с телефона
 не требуется. Повторный Telegram login/QR и внешний туннель тоже не нужны.

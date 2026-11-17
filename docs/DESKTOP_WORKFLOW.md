@@ -49,6 +49,12 @@ DPAPI привязан к текущему пользователю Windows; к�
 
 ## GitHub и данные
 
+Репозиторий: [Bage340/telegram-craft-hunter](https://github.com/Bage340/telegram-craft-hunter),
+только private. [Задачи](https://github.com/Bage340/telegram-craft-hunter/issues)
+объединены milestone v1.3. Свежий статус публикации — DESKTOP_STATUS.md.
+Для первоначального подключения CLI с публикацией CI запрашивается `workflow`
+сразу: `gh auth login --web --git-protocol https --scopes workflow`.
+
 Приватность GitHub не заменяет фильтрацию секретов. Приватный репозиторий
 содержит код, обезличенные отчёты, CI и задачи; не содержит ключей, токенов,
 сессионных файлов, личной базы или полных ответов с владельцами.

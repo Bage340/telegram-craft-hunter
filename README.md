@@ -6,6 +6,10 @@ Portals подключён: живые ask/bid/purchase читаются; 100 р
 предрассчитаны. Прибыльные сделки, глобальный охват и задержка свежего крафта
 не подтверждены. Бот — **@Craft_Hunter_bot**. Секреты остаются на HOME-PC.
 
+Приватный репозиторий: [Bage340/telegram-craft-hunter](https://github.com/Bage340/telegram-craft-hunter).
+[Открытые задачи](https://github.com/Bage340/telegram-craft-hunter/issues) содержат
+критерии приёмки; текущее состояние публикации и CI — [DESKTOP_STATUS](docs/DESKTOP_STATUS.md).
+
 На HOME-PC: `C:\Users\bage\Desktop\Telegram Craft Hunter`.
 `1_working` — разработка; `2_github` — чистые исходники/Git;
 `3_run` — запуск и личные данные. Начать с `3_run\STATUS.cmd` или `START.cmd`.

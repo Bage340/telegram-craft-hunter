@@ -62,8 +62,9 @@ source и SHA-256 manifest после проверки реальных секр
 Экспорт отклоняет поддельные .git/drive-relative/ADS/parent paths и ручные изменения;
 найденная независимым reviewer проблема удаления .git/config исправлена RED→GREEN.
 
-GitHub CLI пока не авторизован: первый device-flow истёк без подтверждения.
-Поэтому удалённый private repository, push и серверный CI пока **не подтверждены**.
+GitHub CLI уже авторизован под Bage340 (Windows keyring). Приватный репозиторий
+создан, isPrivate=true проверен;6 Issues и milestone оформлены. Для push файла
+CI ожидается отдельное право workflow; успешный push/CI до результата не заявляется.
 Локальный Git и исходники подготовлены; publish_github.ps1 создаёт только
 `Bage340/telegram-craft-hunter` private, проверяет visibility до push и создаёт
 6 русскоязычных задач с дедупликацией. Публикация не выполняется в public origin.
