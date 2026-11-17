@@ -1,8 +1,9 @@
 # Read-only рынки: проверка 16 ноября 2026
 
 **Дополнение17.11:** [новое primary-source исследование MRKT/Tonnel](RESEARCH_MARKET_FOLLOWUP.md).
-Официальный support MRKT подтвердил принятие обращения на бесплатный read-only API;
-API approval/key ещё не получены. Подробный итог: [SECOND_TASK_FINAL_REPORT](SECOND_TASK_FINAL_REPORT.md).
+После приёма обращения поддержка MRKT17.11 отказала личному проекту: API для
+личного использования приостановлен, рассматриваются публичные проекты от5000
+подписчиков. Ключа нет. Подробный итог: [SECOND_TASK_FINAL_REPORT](SECOND_TASK_FINAL_REPORT.md).
 
 **Обновление 17.11:** разделы ниже сохранены как прежний результат до входа.
 Теперь собственный бесплатный ключ Portals сохранён в DPAPI: config/ask20/bid20/
