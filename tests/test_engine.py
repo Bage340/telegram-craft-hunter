@@ -165,7 +165,7 @@ def test_deletion_and_contact_restriction():
     result = resolve_owner(
         raw(), [{"id": 42, "username": "a", "contact_require_premium": True}], []
     )
-    assert result["contact"] == "premium_required"
+    assert result["contact"] == "premium_requirement_hint"
 
 
 def test_error_cannot_replace_last_good_observation(tmp_path):

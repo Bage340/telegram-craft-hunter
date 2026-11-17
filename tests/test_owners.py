@@ -5,6 +5,30 @@ import pytest
 from craft_hunter.owners import normalize_owner, prepare_offer
 
 
+def test_none_alias_vector_and_absent_username_are_not_hidden_owner_or_error():
+    owner = normalize_owner(
+        {"owner_id": {"user_id": 42}},
+        [{"id": 42, "username": None, "usernames": None, "access_hash": 99}],
+        [],
+        observed_at=100,
+        now=101,
+    )
+    assert owner["status"] == "owner_peer_verified" and owner["username_status"] == "absent"
+    assert owner["profile_url"] is None and owner["input_peer"]["user_id"] == 42
+
+
+def test_premium_user_flag_is_only_hint_until_effective_conditions_are_read():
+    owner = normalize_owner(
+        {"owner_id": {"user_id": 42}},
+        [{"id": 42, "username": "x", "contact_require_premium": True}],
+        [],
+        observed_at=100,
+        now=101,
+    )
+    assert owner["contact"] == "premium_requirement_hint" and not owner["can_message"]
+    assert owner["username"] == "x"
+
+
 def test_name_host_released_and_wallet_never_become_contact():
     g = {"owner_name": "@not_verified", "host_id": {"user_id": 5}, "released_by": {"user_id": 6}}
     o = normalize_owner(g, [], [], observed_at=100, now=101)

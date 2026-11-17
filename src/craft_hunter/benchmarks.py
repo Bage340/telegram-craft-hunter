@@ -80,18 +80,41 @@ def summarize(values):
     }
 
 
-def report(store):
+def report(store, *, scope="lifetime"):
+    """Keep one measurement scope for counts, errors and derived rates."""
+    if scope not in {"lifetime", "run"}:
+        raise ValueError("Unknown report scope")
+    start, end = store.get_state("run_start"), store.get_state("run_end")
+    valid_window = (
+        type(start) in (int, float)
+        and type(end) in (int, float)
+        and math.isfinite(start)
+        and math.isfinite(end)
+        and 0 <= start <= end
+    )
+    if scope == "run" and not valid_window:
+        raise ValueError("A completed run window is required")
     events = store.events()
+    if scope == "run":
+        events = [e for e in events if start <= e["detected_at"] <= end]
     confirmed = [
         e for e in events if e["kind"] in {"confirmed_service_event", "confirmed_transition"}
     ]
-    requests = list(store.db.execute("SELECT * FROM requests"))
-    start, end = store.get_state("run_start"), store.get_state("run_end")
-    duration = end - start if start is not None and end is not None else None
+    requests = list(
+        store.db.execute(
+            "SELECT * FROM requests WHERE at>=? AND at<=?"
+            if scope == "run"
+            else "SELECT * FROM requests",
+            (start, end) if scope == "run" else (),
+        )
+    )
+    duration = end - start if valid_window else None
     owner_count = sum(
         json.loads(e["payload"])["owner"]["status"].startswith("public_id") for e in confirmed
     )
     result = {
+        "metrics_scope": scope,
+        "observation_window": {"start": start, "end": end} if scope == "run" else None,
         "confirmed_events": len(confirmed),
         "all_observation_events": len(events),
         "historical_crafted": sum(e["kind"] == "historical_crafted" for e in events),
@@ -118,7 +141,7 @@ def report(store):
             ]
         ),
     }
-    if duration and duration > 0:
+    if scope == "run" and duration and duration > 0:
         result["event_rate_per_hour"] = (
             sum(start <= e["detected_at"] <= end for e in confirmed) / duration * 3600
         )

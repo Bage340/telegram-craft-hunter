@@ -1,5 +1,17 @@
 # Изменения
 
+## 2026-11-17 — дополнительная исследовательская приёмка
+
+- Run/lifetime metrics разделены; monitor больше не смешивает старые запросы с новым окном.
+- Read-only contact assessment через официальный GetRequirementsToContact/GetFullUser.
+- TL optional aliases=None и короткие server-linked usernames обработаны; Premium user flag — hint.
+- Bounded public owner probe: контекстные owner peer, paid/free/unknown, без сообщений владельцам.
+- Защита от stale cached free после ID/owner/wallet/burned противоречия, регрессионные тесты.
+- Реальный public-profile срез5 подарков:4user-owner (один человек),1wallet; контакт100 Stars.
+-20-minute installed baseline +3-minute same-DB restart,0RPC errors, сохранены ресурсы и scoped counts.
+- MRKT/Tonnel primary-source audit; бесплатный read-only API запрос MRKT принят support bot.
+-508 tests PASS, независимый source review без открытых Important/Critical; подробный итог второго задания.
+
 ### 17.11 — завершение приватной публикации
 
 - Создан приватный Bage340/telegram-craft-hunter, коммиты отправлены в main.

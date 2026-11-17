@@ -23,6 +23,24 @@ def peer_identity(peer: dict | None) -> tuple[str | None, int | None]:
     return None, None
 
 
+def entity_username(entity: dict) -> tuple[str | None, str]:
+    """Use only server-linked active names; TL optional vectors may be None."""
+    candidates = [entity.get("username")]
+    aliases = entity.get("usernames")
+    if isinstance(aliases, list):
+        candidates.extend(
+            x.get("username") for x in aliases if isinstance(x, dict) and x.get("active") is True
+        )
+    for name in candidates:
+        if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_]{1,32}", name):
+            return name, "present"
+    if any(candidates):
+        return None, "invalid"
+    if aliases is not None and not isinstance(aliases, list):
+        return None, "unknown"
+    return None, "absent" if "username" in entity or "usernames" in entity else "unknown"
+
+
 def resolve_owner(gift: dict, users: list, chats: list) -> dict:
     kind, owner_id = peer_identity(gift.get("owner_id"))
     if gift.get("owner_address"):
@@ -45,11 +63,8 @@ def resolve_owner(gift: dict, users: list, chats: list) -> dict:
     )
     if entity is None or entity.get("min") or entity.get("_") in {"UserEmpty", "ChatEmpty"}:
         return owner | {"status": "public_id_entity_unavailable"}
-    username = entity.get("username")
-    if not username:
-        username = next(
-            (u["username"] for u in entity.get("usernames", []) if u.get("active")), None
-        )
+    username, username_status = entity_username(entity)
+    owner["username_status"] = username_status
     owner["status"] = "public_id_username" if username else "public_id_no_username"
     if username and re.fullmatch(r"[A-Za-z0-9_]+", username):
         owner.update(username=username, profile_url=f"https://t.me/{username}")
@@ -58,7 +73,7 @@ def resolve_owner(gift: dict, users: list, chats: list) -> dict:
     if entity.get("deleted") or entity.get("_", "").endswith("Forbidden"):
         owner["contact"] = "unavailable"
     elif entity.get("contact_require_premium"):
-        owner["contact"] = "premium_required"
+        owner["contact"] = "premium_requirement_hint"
     elif kind != "user":
         owner["contact"] = "channel_not_personal_dm"
     return owner

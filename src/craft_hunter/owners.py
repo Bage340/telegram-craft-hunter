@@ -1,10 +1,9 @@
 """Evidence-only owner normalization and inert offer drafts; no financial RPC imports."""
 
 import math
-import re
 from decimal import Decimal
 
-from .models import peer_identity, validate_slug
+from .models import entity_username, peer_identity, validate_slug
 
 
 def normalize_owner(gift, users, chats, *, observed_at, now, max_age=30):
@@ -17,6 +16,7 @@ def normalize_owner(gift, users, chats, *, observed_at, now, max_age=30):
         "can_message": False,
         "contact": "unknown",
         "input_peer": None,
+        "username_status": "unknown",
     }
     if not isinstance(gift, dict):
         return out
@@ -44,17 +44,13 @@ def normalize_owner(gift, users, chats, *, observed_at, now, max_age=30):
         return out
     if entity.get("deleted") or entity.get("_", "").endswith("Forbidden"):
         return out | {"status": "unavailable", "contact": "unavailable"}
-    username = entity.get("username")
-    if not username:
-        username = next(
-            (x.get("username") for x in entity.get("usernames", []) if x.get("active")), None
-        )
-    if isinstance(username, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,31}", username):
+    username, out["username_status"] = entity_username(entity)
+    if username:
         out.update(
             status="username_verified", username=username, profile_url=f"https://t.me/{username}"
         )
     if entity.get("contact_require_premium"):
-        out["contact"] = "premium_required"
+        out["contact"] = "premium_requirement_hint"
     elif kind != "user":
         out["contact"] = "not_personal_dm"
     access_hash = entity.get("access_hash")

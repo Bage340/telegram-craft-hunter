@@ -1,5 +1,11 @@
 # Измерения и правила интерпретации
 
+**Новая серия17.11:** baseline1200.91s/164RPC/0errors/peak70,242,304 bytes/CPU12.48s;
+restart той же экспериментальной БД181.99s/25RPC/0errors/0new events. GetUnique n120:
+p50=94.33ms, p90=181.18ms, p95=269.14ms. Это повторные чтения3 известных подарков,
+не120 крафтов. Craft latency/global recall unknown. Run/lifetime scope теперь разделены
+в самом report; после restart он верно вернул25 запросов. [Итог](SECOND_TASK_FINAL_REPORT.md).
+
 **17.11, installed runtime:** monitor65,004s,8 RPC внутри окна, ошибок0, fresh craft0;
 RTT70,0–419,6ms (n8), точный craft_time отсутствует. Обработка Portals warm84,5–197,6ms;
 cold start1,75–17,65s включает Chrome/bootstrap. Precompute100 visual entries0,9715s.

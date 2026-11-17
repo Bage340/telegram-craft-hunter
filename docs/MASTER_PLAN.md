@@ -1372,3 +1372,23 @@ Paper:20 реальных кандидатов, подходящих scope-bid0,
 488 tests PASS; актуальная матрица и ограничения — STAGE_13_COMPLETION/DESKTOP_STATUS.
 Приватный GitHub Bage340/telegram-craft-hunter создан, remote privacy/push подтверждены;
 6 задач объединены milestone v1.3 и назначены владельцу. Первый GitHub Actions CI — success.
+
+## 50. Итог дополнительной приёмки второго задания
+
+Выполнены доступные программные/исследовательские работы A–E; итог в
+SECOND_TASK_FINAL_REPORT.md.20-minute baseline164RPC и3-minute restart25RPC:
+0errors,0new craft events, scoped metrics, CPU/RAM/DB evidence сохранены.
+Run/lifetime отчёты больше не смешиваются.
+
+Новый public-profile контроль:5 подарков,4 raw user-owner с username у одного
+человека,1 wallet-only. GetRequirementsToContact и GetFullUser подтверждают
+100 Stars за сообщение этому человеку. Сообщений владельцам/платежей не было.
+Owner ID в одном direct gift lookup при этом скрыт: профильный контекст не
+заменяет глобальный поиск неизвестного владельца. TL offer preview только локальный.
+
+MRKT free read-only API запрос принят официальным support bot, approval/key pending.
+Current Tonnel frontend403, обходов нет. Visual calibration/global fresh-craft/
+coverage/полная исполнимая экономика остаются открытыми условиями продукта.
+No-go для обещания автоматического прибыльного выкупа на текущих доказательствах.
+Текущая проверка508 tests, независимый source review без открытых Important/Critical,
+Aislop81/security0. GitHub merge/CI контролируются отдельно при публикации.
