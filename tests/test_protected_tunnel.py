@@ -181,6 +181,7 @@ def test_diagnostic_verifies_binary_without_opening_tunnel(monkeypatch, tmp_path
     binary.write_bytes(b"known offline fixture; not an executable")
     monkeypatch.setattr(module, "BINARY", binary)
     monkeypatch.setattr(module, "SHA256", hashlib.sha256(binary.read_bytes()).hexdigest())
+
     def forbidden(*_, **__):
         raise AssertionError("diagnostic must not spawn tunnel")
 

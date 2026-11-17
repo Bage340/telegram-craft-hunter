@@ -66,9 +66,13 @@ def test_sensitive_names_and_links_cannot_hide_in_allowed_tree(tmp_path):
     (source / "src").mkdir()
     (source / "src" / ".env.example").write_text("not allowed here")
     (source / "src" / "account.dpapi").write_bytes(b"private")
+    artifact = source / "src" / "telegram_craft_hunter.egg-info"
+    artifact.mkdir()
+    (artifact / "SOURCES.txt").write_text("generated build metadata")
     export_source(source, target)
     assert not (target / "src" / ".env.example").exists()
     assert not (target / "src" / "account.dpapi").exists()
+    assert not (target / "src" / "telegram_craft_hunter.egg-info").exists()
 
 
 @pytest.mark.parametrize(

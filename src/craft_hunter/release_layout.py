@@ -23,6 +23,11 @@ ROOT_FILES = {
 TREES = {"src", "tests", "scripts", "docs", ".github"}
 EXTENSIONS = {".py", ".md", ".html", ".toml", ".yml", ".yaml", ".cmd", ".ps1", ".txt"}
 MANIFEST = "SOURCE_MANIFEST.json"
+GENERATED_DIRS = {"__pycache__", "data", "build", "dist", "node_modules"}
+
+
+def _generated_directory(name: str) -> bool:
+    return name in GENERATED_DIRS or name.endswith((".egg-info", ".dist-info"))
 
 
 def _hash(data: bytes) -> str:
@@ -45,6 +50,7 @@ def _managed_name(name: object) -> bool:
         or any(
             p in {".", ".."} or p.casefold() == ".git" or p.endswith((".", " ")) for p in path.parts
         )
+        or any(_generated_directory(p) for p in path.parts)
     ):
         return False
     return name in ROOT_FILES or (
@@ -67,7 +73,7 @@ def _source_files(root: Path):
         if _linked(folder):
             raise ValueError("Source links are not exportable")
         for current, dirs, files in os.walk(folder, followlinks=False):
-            dirs[:] = [d for d in dirs if d != "__pycache__" and not d.startswith(".")]
+            dirs[:] = [d for d in dirs if not _generated_directory(d) and not d.startswith(".")]
             if any(_linked(Path(current) / d) for d in dirs):
                 raise ValueError("Source links are not exportable")
             for name in sorted(files):
