@@ -13,6 +13,8 @@ READS = (
     functions.payments.GetResaleStarGiftsRequest,
     functions.contacts.ResolveUsernameRequest,
     functions.users.GetUsersRequest,
+    functions.users.GetFullUserRequest,
+    functions.users.GetRequirementsToContactRequest,
 )
 FLOOD_WAIT_ERRORS = (errors.FloodWaitError, errors.FloodPremiumWaitError)
 

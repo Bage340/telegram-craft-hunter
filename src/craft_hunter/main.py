@@ -161,7 +161,7 @@ async def telegram_command(args, config):
                 log("monitor_stopped", reason="request_budget")
             finally:
                 db.set_state("run_end", time.time())
-                save_json(args.output, report(db))
+                save_json(args.output, report(db, scope="run"))
         finally:
             if args.command == "monitor":
                 client.remove_event_handler(on_update)
@@ -197,6 +197,7 @@ def parser():
     bench.add_argument("--count", type=positive_int, default=1000)
     bench.add_argument("--output", default="data/local-benchmark.json")
     stats = commands.add_parser("report")
+    stats.add_argument("--scope", choices=("lifetime", "run"), default="lifetime")
     stats.add_argument("--output", default="data/database-report.json")
     stats.add_argument("--reference", help="Local independent ground-truth sample JSON")
     return cli
@@ -235,7 +236,7 @@ def main():
             print(json.dumps(result, indent=2))
         elif args.command == "report":
             with Store(config.database) as db:
-                result = report(db)
+                result = report(db, scope=args.scope)
                 if args.reference:
                     reference = json.loads(Path(args.reference).read_text(encoding="utf-8"))
                     result["independent_sample"] = evaluate_reference(db, reference)

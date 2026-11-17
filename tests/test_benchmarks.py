@@ -11,6 +11,48 @@ from craft_hunter.engine import Engine
 from craft_hunter.storage import Store
 
 
+def test_run_metrics_exclude_previous_runs_and_future_requests(tmp_path):
+    from dataclasses import replace
+
+    with Store(tmp_path / "db") as db:
+        engine = Engine(db)
+        engine.observe(snap(), "scan", 10)
+        engine.observe(snap(crafted=True), "scan", 14)
+        gift = replace(snap(), id="902", slug="DeskCalendar-10", num=10)
+        engine.observe(gift, "scan", 101)
+        engine.observe(replace(gift, crafted=True), "scan", 105)
+        db.set_state("run_start", 100)
+        db.set_state("run_end", 110)
+        db.db.executemany(
+            "INSERT INTO requests VALUES(?,?,?,?,?)",
+            [
+                (12, "read", "error", 1, "old"),
+                (102, "read", "ok", 0.1, None),
+                (200, "read", "error", 2, "future"),
+            ],
+        )
+        db.db.commit()
+        metrics = report(db, scope="run")
+        assert metrics["metrics_scope"] == "run"
+        assert metrics["request_count"] == 1 and metrics["error_fraction"] == 0
+        assert metrics["confirmed_events"] == 1 and metrics["event_rate_per_hour"] == 360
+        lifetime = report(db)
+        assert lifetime["request_count"] == 3 and lifetime["confirmed_events"] == 2
+        assert lifetime["event_rate_per_hour"] is None
+
+
+def test_run_metrics_without_a_completed_window_do_not_fall_back_to_lifetime(tmp_path):
+    import pytest
+
+    with Store(tmp_path / "db") as db:
+        with pytest.raises(ValueError):
+            report(db, scope="run")
+        db.set_state("run_start", 110)
+        db.set_state("run_end", 100)
+        with pytest.raises(ValueError):
+            report(db, scope="run")
+
+
 def test_small_sample_never_invents_craft_latency(tmp_path):
     with Store(tmp_path / "db") as db:
         engine = Engine(db)
