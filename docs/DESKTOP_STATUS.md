@@ -70,3 +70,8 @@ Portals key уже получен и защищён локально; получ
 109RPC discovery/600s:10 historical/0 fresh.5 реальных подарков:0 free owners.
 MRKT UI empty, Portals cache измерен. Полный итог: [CRAFT_PRIORITY_REPORT](CRAFT_PRIORITY_REPORT.md).
 Установка и последний GitHub CI проверяются отдельно после публикации.
+
+Установка нового этапа выполнена:45 модулей3_run совпадают с1_working; реальный
+installed owner smoke5RPC исключил PAID_MESSAGES. Bot heartbeat listening, процесс
+команд запущен на12 часов. Bounded gift/discovery опыт завершён; global monitor
+не заявлен. PR#9 и Actions содержат отдельный проверяемый результат серверного CI.
