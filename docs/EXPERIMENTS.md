@@ -65,3 +65,11 @@ Direct owner audit 0/16, public profile 100/100 у одного канала. Д
 по 65s не обнаружили новых свежих крафтов; период полного polling теперь >=30s.
 Предыдущие опыты ниже сохранены как исторические и не доказывают текущий global recall.
 
+# Продолжение17.11: public posts/stories
+
+Реально выполнены global hashtag pilots,3 bounded CLI серии и8 исторических
+gift controls через существующую защищённую сессию. Новые неизвестные gift refs0,
+свежие craft0, FREE owners0. Никакого paid search/owner DM/story read/покупок.
+Методика, measured timings, исключённые pinned/expired stories, ошибки четырёх
+исторических lookup и reproducible CLI: [PUBLIC_DISCOVERY_REPORT](PUBLIC_DISCOVERY_REPORT.md).
+

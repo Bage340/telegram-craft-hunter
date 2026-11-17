@@ -1,6 +1,7 @@
 # Telegram Craft Hunter: отчёт по исходному заданию
 
-**Текущий этап17.11:** [приёмка второго задания](STAGE_13_COMPLETION.md),
+**Текущий этап17.11:** [новый public discovery и пять ответов](PUBLIC_DISCOVERY_REPORT.md),
+[приёмка второго задания](STAGE_13_COMPLETION.md),
 [desktop/Git/runtime](DESKTOP_WORKFLOW.md), [последние проверки](DESKTOP_STATUS.md).
 Этот отчёт сохраняет результаты исходного исследования и его ограничения.
 

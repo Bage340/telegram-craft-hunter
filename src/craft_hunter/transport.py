@@ -1,4 +1,6 @@
 import asyncio
+import hashlib
+import re
 import time
 
 from telethon import errors, functions
@@ -15,12 +17,86 @@ READS = (
     functions.users.GetUsersRequest,
     functions.users.GetFullUserRequest,
     functions.users.GetRequirementsToContactRequest,
+    functions.channels.SearchPostsRequest,
+    functions.stories.SearchPostsRequest,
 )
 FLOOD_WAIT_ERRORS = (errors.FloodWaitError, errors.FloodPremiumWaitError)
 
 
 class BudgetExhausted(Exception):
     pass
+
+
+class SearchCooldown(Exception):
+    """This public search must wait; other priority reads may proceed immediately."""
+
+
+SEARCH_READS = (functions.channels.SearchPostsRequest, functions.stories.SearchPostsRequest)
+
+
+def reserve_search_dispatch(store, request):
+    if type(request) not in SEARCH_READS:
+        return
+    now = time.time()
+    digest = hashlib.sha256(request.hashtag.lstrip("#").casefold().encode()).hexdigest()
+    key = f"public_search_dispatch:{type(request).__module__}:{digest}"
+    with store.db:
+        claim = store.db.execute(
+            "INSERT INTO state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE "
+            "SET value=excluded.value WHERE CAST(state.value AS REAL)<=?",
+            (key, str(now + 30), now),
+        )
+    if claim.rowcount != 1:
+        raise SearchCooldown("Public search dispatch is limited to once per30 seconds")
+
+
+def safe_read_request(request):
+    if type(request) not in READS:
+        raise ValueError("Only explicitly allowlisted read-only methods are permitted")
+    if type(request) is functions.channels.SearchPostsRequest:
+        if (
+            request.allow_paid_stars is not None
+            or request.query is not None
+            or not isinstance(request.hashtag, str)
+            or not re.fullmatch(r"\w{1,64}", request.hashtag)
+            or type(request.limit) is not int
+            or not 1 <= request.limit <= 20
+            or type(request.offset_id) is not int
+            or request.offset_id < 0
+            or type(request.offset_rate) is not int
+            or request.offset_rate < 0
+        ):
+            raise ValueError("Only bounded free hashtag searches are permitted")
+        # Own the outgoing object: the caller cannot add a payment flag while RPC awaits.
+        return functions.channels.SearchPostsRequest(
+            offset_rate=request.offset_rate,
+            offset_peer=request.offset_peer,
+            offset_id=request.offset_id,
+            limit=request.limit,
+            hashtag=request.hashtag,
+            query=None,
+            allow_paid_stars=None,
+        )
+    if type(request) is functions.stories.SearchPostsRequest:
+        if (
+            request.peer is not None
+            or request.area is not None
+            or not isinstance(request.hashtag, str)
+            or not re.fullmatch(r"#?\w{1,64}", request.hashtag)
+            or type(request.limit) is not int
+            or not 1 <= request.limit <= 20
+            or not isinstance(request.offset, str)
+            or len(request.offset) > 4096
+        ):
+            raise ValueError("Only bounded global public story hashtag searches are permitted")
+        return functions.stories.SearchPostsRequest(
+            offset=request.offset,
+            limit=request.limit,
+            hashtag=request.hashtag,
+            peer=None,
+            area=None,
+        )
+    return request
 
 
 class Reader:
@@ -45,19 +121,26 @@ class Reader:
         self.next_at = clock() + max(0, store.get_state("flood_until", 0) - time.time())
 
     async def call(self, request):
-        if type(request) not in READS:
-            raise ValueError("Only explicitly allowlisted read-only methods are permitted")
+        safe_read_request(request)
         async with self.lock:
             for attempt in range(3):
                 if self.calls >= self.budget:
                     raise BudgetExhausted("Explicit MTProto read budget exhausted")
                 await self.sleep(max(0, self.next_at - self.clock()))
+                outgoing = safe_read_request(request)
+                reserve_search_dispatch(self.store, outgoing)
                 self.calls += 1
                 started = self.clock()
                 self.next_at = started + self.interval
-                method = type(request).__name__
+                method = (
+                    "channels.searchPosts"
+                    if type(outgoing) is functions.channels.SearchPostsRequest
+                    else "stories.searchPosts"
+                    if type(outgoing) is functions.stories.SearchPostsRequest
+                    else type(outgoing).__name__
+                )
                 try:
-                    result = await asyncio.wait_for(self.rpc(request), self.timeout)
+                    result = await asyncio.wait_for(self.rpc(outgoing), self.timeout)
                 except FLOOD_WAIT_ERRORS as exc:
                     self.next_at = self.clock() + exc.seconds + 1
                     self.store.set_state("flood_until", time.time() + exc.seconds + 1)
@@ -75,7 +158,7 @@ class Reader:
                         method, "error", self.clock() - started, type(exc).__name__
                     )
                     self.next_at = max(self.next_at, self.clock() + 2**attempt)
-                    if attempt == 2:
+                    if type(outgoing) in SEARCH_READS or attempt == 2:
                         raise
                 except errors.RPCError as exc:
                     self.store.record_request(

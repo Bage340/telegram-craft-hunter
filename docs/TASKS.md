@@ -8,6 +8,11 @@
 - [x] Новый server-filtered discovery:109RPC/600s,10 historical/0 fresh; без перебора ID.
 - [x] Живой strict owner audit:5gifts,0 free owners; платный человек/wallet исключены.
 - [x] Обычный MRKT WebView испытан; пустой DOM, котировки не приняты. Portals cache измерен.
+- [x] Официальный global hashtag posts/stories discovery без списка ID/пользователей:
+  3 bounded серии,24RPC,420 записей с повторами;0gift refs/0fresh.8 исторических
+  gift controls проверены отдельно. [Результаты](PUBLIC_DISCOVERY_REPORT.md).
+- [x] Персистентный physical search gate>=30s, запрет paid/query, защищённая
+  experiment DB, общий inspection cap;640 tests и независимый review приняты.
 - [ ] Независимый свежий craft неизвестного пользователя и измеримое покрытие — #1.
 - [ ] Живой положительный FREE owner и принятые listing/valuation evidence — #2/#3.
 - [ ] MRKT Gifts DOM/условия автоматического чтения — #5.

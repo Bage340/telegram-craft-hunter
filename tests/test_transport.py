@@ -9,6 +9,110 @@ from craft_hunter.storage import Store
 from craft_hunter.transport import BudgetExhausted, Reader
 
 
+def hashtag_request(**changes):
+    from telethon import types
+
+    return functions.channels.SearchPostsRequest(
+        **(
+            dict(
+                offset_rate=0,
+                offset_peer=types.InputPeerEmpty(),
+                offset_id=0,
+                limit=20,
+                hashtag="крафт",
+                query=None,
+                allow_paid_stars=None,
+            )
+            | changes
+        )
+    )
+
+
+def test_free_hashtag_search_is_copied_without_financial_authorization(tmp_path):
+    original = hashtag_request()
+
+    async def rpc(request):
+        original.allow_paid_stars = 100
+        assert request is not original
+        assert request.allow_paid_stars is None and request.query is None
+        return "public_posts"
+
+    with Store(tmp_path / "db") as db:
+        assert asyncio.run(Reader(rpc, db).call(original)) == "public_posts"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"allow_paid_stars": 0},
+        {"allow_paid_stars": 1},
+        {"allow_paid_stars": True},
+        {"query": "craft"},
+        {"hashtag": None},
+        {"hashtag": "#craft"},
+        {"limit": 1000},
+        {"limit": True},
+    ],
+)
+def test_public_search_paid_or_unbounded_variants_never_reach_rpc(tmp_path, changes):
+    async def rpc(_):
+        pytest.fail("Forbidden search reached RPC")
+
+    with Store(tmp_path / "db") as db:
+        with pytest.raises(ValueError, match="free hashtag"):
+            asyncio.run(Reader(rpc, db).call(hashtag_request(**changes)))
+
+
+def test_search_request_mutated_during_gate_wait_is_rejected(tmp_path):
+    request = hashtag_request()
+
+    async def sleep(_):
+        request.allow_paid_stars = 1
+
+    async def rpc(_):
+        pytest.fail("Mutated financial authorization reached RPC")
+
+    with Store(tmp_path / "db") as db:
+        with pytest.raises(ValueError, match="free hashtag"):
+            asyncio.run(Reader(rpc, db, sleep=sleep).call(request))
+
+
+def test_search_network_failure_is_not_automatically_retried(tmp_path):
+    calls = []
+
+    async def rpc(_):
+        calls.append(1)
+        raise OSError("temporary network failure")
+
+    with Store(tmp_path / "db") as db:
+        with pytest.raises(OSError):
+            asyncio.run(Reader(rpc, db, interval=0).call(hashtag_request()))
+    assert len(calls) == 1
+
+
+def test_physical_search_dispatch_gate_is_shared_across_readers(tmp_path, monkeypatch):
+    import craft_hunter.transport as transport
+
+    clock = Clock()
+    clock.now = 100
+    monkeypatch.setattr(transport.time, "time", lambda: clock.now)
+    calls = []
+
+    async def rpc(_):
+        calls.append(clock.now)
+        return "ok"
+
+    with Store(tmp_path / "db") as first, Store(tmp_path / "db") as second:
+        a = Reader(rpc, first, clock=lambda: clock.now, sleep=clock.sleep)
+        b = Reader(rpc, second, clock=lambda: clock.now, sleep=clock.sleep)
+        asyncio.run(a.call(hashtag_request()))
+        with pytest.raises(transport.SearchCooldown):
+            asyncio.run(b.call(hashtag_request()))
+        clock.now = 130
+        asyncio.run(b.call(hashtag_request()))
+    assert calls == [100, 130]
+
+
 class Clock:
     def __init__(self):
         self.now = 0.0

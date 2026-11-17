@@ -1,6 +1,12 @@
 # Состояние поставки — 17.11.2026
 
-**Новое исследовательское продолжение:** [SECOND_TASK_FINAL_REPORT](SECOND_TASK_FINAL_REPORT.md).
+**Последнее продолжение:** [PUBLIC_DISCOVERY_REPORT](PUBLIC_DISCOVERY_REPORT.md) —
+640 tests PASS в разработке и чистом source export,48 installed modules совпали,
+installed public search2RPC/20records/0fresh, новый heartbeat listening. Основные
+199 snapshots сохранены; актуальный code source —1_working. Приватная публикация
+и её CI проверяются по текущему PR/Actions; старые цифры ниже исторические.
+
+**Предыдущее исследовательское продолжение:** [SECOND_TASK_FINAL_REPORT](SECOND_TASK_FINAL_REPORT.md).
 Текущий код прошёл508 tests; live20+3 минуты без RPC-ошибок, найден один human-owner
 у4 подарков с платными сообщениями100 Stars. Сведения ниже о488 tests относятся
 к предыдущему принятому снимку. Сессия/основная БД и три папки сохранены.

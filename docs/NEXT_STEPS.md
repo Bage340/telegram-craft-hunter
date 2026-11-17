@@ -22,3 +22,12 @@
 
 Повторный Telegram login, бот/группа, ключ Portals, GitHub login и туннель не нужны.
 Текущих ручных действий от пользователя нет. 24–72h SLA и global recall не приняты.
+# Продолжение: независимый public discovery17.11
+
+Последний проверенный этап: [PUBLIC_DISCOVERY_REPORT](PUBLIC_DISCOVERY_REPORT.md).
+Global hashtag posts/stories доступен, но три bounded серии дали0 точных gift refs,
+0 новых FREE owners и0fresh. Expired pinned stories/users безaccess_hash не
+превращать в готовых кандидатов. Следующее расширение — только по измеренной
+отдаче активных gift stories/публичных seeds и внешнему контролю real transition,
+без платного крафта нашего аккаунта. Blind numeric scan не запускать.
+
