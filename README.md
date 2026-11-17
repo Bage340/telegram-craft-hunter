@@ -1,5 +1,10 @@
 # Telegram Craft Hunter — исследовательский прототип
 
+**Итог второго задания:** [SECOND_TASK_FINAL_REPORT](docs/SECOND_TASK_FINAL_REPORT.md).
+Новый live-контроль нашёл Telegram owner у4 подарков одного человека; сообщения
+этому человеку платные100 Stars.20-минутный baseline и restart прошли без RPC-ошибок.
+Владельцам сообщения не отправлялись; fresh craft/global recall и прибыль не доказаны.
+
 **Актуально 17.11.2026:** [три папки и GitHub](docs/DESKTOP_WORKFLOW.md),
 [сделанное и задачи](docs/TASKS.md), [приёмка второго задания](docs/STAGE_13_COMPLETION.md).
 Portals подключён: живые ask/bid/purchase читаются; 100 реальных визуальных сочетаний
