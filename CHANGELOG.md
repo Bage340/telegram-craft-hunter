@@ -9,7 +9,8 @@
 - Защита от stale cached free после ID/owner/wallet/burned противоречия, регрессионные тесты.
 - Реальный public-profile срез5 подарков:4user-owner (один человек),1wallet; контакт100 Stars.
 -20-minute installed baseline +3-minute same-DB restart,0RPC errors, сохранены ресурсы и scoped counts.
-- MRKT/Tonnel primary-source audit; бесплатный read-only API запрос MRKT принят support bot.
+- MRKT/Tonnel primary-source audit; после заявки поддержка MRKT отказала личному проекту:
+  API для личного использования приостановлен, порог публичного проекта5000 подписчиков.
 -508 tests PASS, независимый source review без открытых Important/Critical; подробный итог второго задания.
 
 ### 17.11 — завершение приватной публикации
