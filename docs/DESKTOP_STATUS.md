@@ -1,3 +1,17 @@
+# Продолжение22.11: обновляемые когорты и serial trials
+
+[Текущий отчёт](ACTIVITY_EXPERIMENT_REPORT.md):773pytest dev/clean export PASS,
+Ruff/pip PASS, independent review GO после исправления двух terminal-state ошибок.
+Activity CLI/test/docs опубликованы через codex/rolling-public-activity; CI и merge
+проверяются в private GitHub. Новый live rolling/native опыт ещё queued, не completed.
+Текущий hour worker продолжает observing, его core/source не менялись.
+52installed modules совпали, main199/bot3topics quick_check=ok/listener listening.
+Runtime wheel82df4f2f сохранён: нет изменений ядра, переустановка не требовалась.
+Далее — actual queue results и bounded passive public Updates pilot без join.
+Fresh unknown craft цель OPEN; финансовых операций/ownerDM/tradealerts нет.
+
+---
+
 # Продолжение22.11: нативные входы и публичная craft-активность
 
 [Живой отчёт](NATIVE_INPUT_REPORT.md): прежний час завершён3600.048s/259RPC/

@@ -1,3 +1,8 @@
+**Следующий приоритет22.11:** принять реальные summary текущего часа и serial
+rolling/native очереди. Затем bounded live pilot documented passive public Updates
+через getChannelDifference без join. Это публичная активность, не чужие приватные
+крафты. [Методика и статусы](ACTIVITY_EXPERIMENT_REPORT.md).
+
 **Обновление22.11:** предыдущий час завершён (3600.048s watch/259RPC/0fresh/0errors); новый bounded active-source час запущен. Детали и ограничения: [NATIVE_INPUT_REPORT](NATIVE_INPUT_REPORT.md). Старые упоминания ongoing ниже — исторический снимок21.11.
 
 # Следующий этап крафт-охоты

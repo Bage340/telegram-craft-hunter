@@ -1,6 +1,6 @@
 # Telegram Craft Hunter — МАСТЕР-ПЛАН v1.3
 
-**Текущий приоритет22.11: крафт-охота, только бесплатно контактируемые люди. Активная разработка флиппинга приостановлена, модули сохранены. Последнее продолжение — раздел55 и NATIVE_INPUT_REPORT.md; прежние owner/MRKT/market результаты сохранены.**
+**Текущий приоритет22.11: крафт-охота, только бесплатно контактируемые люди. Активная разработка флиппинга приостановлена, модули сохранены. Последнее продолжение — раздел56 и ACTIVITY_EXPERIMENT_REPORT.md; прежние owner/MRKT/market результаты сохранены.**
 
 **Дата фиксации:** 13.11.2026; **обновление v1.2:** 13.11.2026  
 **Назначение:** единый рабочий документ пользователя, ChatGPT и Codex; хранит стратегию, архитектуру, решения, ограничения, бэклог, результаты проверок и историю изменений.  
@@ -1506,3 +1506,20 @@ positive controls. Новый gift-focused community источник — сто
 FREE new owners0 (contact notchecked), listingUNKNOWN, торговых alerts0.
 Полные доказательства/воспроизведение: NATIVE_INPUT_REPORT.md. Сессия/main/bot/
 3topics сохраняются, no purchase/offer/owner DM; flipping остаётся paused.
+
+## 56. Смена публичных когорт и последовательная очередь22.11
+
+Новый rolling experiment: новые actual public messages<=120s,<=24different authors
+total/2profiles simultaneously/90s cohort/60s source refresh,150RPC/120..900s.
+Native selector/direct proof переиспользуются, first crafted и cross-owner baseline
+не fresh. Код проверен офлайн; live ещё не выполнен. Текущий active-hour worker
+продолжает наблюдать3inputs: промежуточные1759.643s/65RPC/0fresh/0errors не законченный
+час. После его проверенного выхода bounded очередь запустит rolling600s, затем
+при успехе Calendar/Bells native600s. Без параллельной session, платы/offer/ownerDM.
+
+Сетевой TimeoutError отделён от нормального deadline; неопределённый post-launch
+не становится not_started и не вызывает повтор.17targeted tests, independent
+review и mock PowerShell fault tests приняты. Главная fresh craft цель OPEN.
+Официальная документация подтверждает getChannelDifference passive public Updates
+без join: следующий приоритет — bounded live public-stream pilot. Это не глобальная
+подписка на приватные крафты. Подробности: ACTIVITY_EXPERIMENT_REPORT.md.
