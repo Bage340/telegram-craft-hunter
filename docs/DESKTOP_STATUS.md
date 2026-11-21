@@ -1,3 +1,24 @@
+# Продолжение22.11: нативные входы и публичная craft-активность
+
+[Живой отчёт](NATIVE_INPUT_REPORT.md): прежний час завершён3600.048s/259RPC/
+0fresh/0errors; control19 SENT. Native per-instance chance заменил фиксированные
+две коллекции; Calendar/Bells model support подтверждён. Новый community source:
+600s2inputs/26RPC и30s3inputs/10RPC,0fresh; ID не пересекаются с main199.
+Новый bounded active-hour-20261122 worker действительно observing с3inputs;
+это старт, не завершённый час. User-session только один, никаких owner DMs.
+
+756tests PASS/Ruff check/format208files/pip PASS; independent112tests review GO.
+Чистый source export также756tests PASS.52 installed module hashes совпали с
+1_working, private wheel entries0; main/bot quick_check=ok/main199snapshots.
+Installed wheel SHA-256:
+82df4f2fe86a9156b863e10a5fe621f1b1c170905a0b59108e34e9f0da534b5e.
+Прежний wheel сохранён для rollback, command listener перезапущен на12h/listening.
+Ветка codex/free-public-intent; публикация/CI — проверяемый private GitHub PR.
+Ниже старые поставки.
+Сессия/main199/бот/3topics сохраняются. Fresh unknown craft цель OPEN.
+
+---
+
 # Следующее продолжение21.11: public source yield
 
 [Актуальный отчёт](PUBLIC_SOURCE_YIELD_REPORT.md): завершены EN/RU Tonnel по600s,

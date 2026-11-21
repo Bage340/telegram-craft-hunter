@@ -21,6 +21,8 @@ READS = (
     functions.stories.SearchPostsRequest,
     functions.messages.GetHistoryRequest,
     functions.channels.GetFullChannelRequest,
+    functions.channels.CheckSearchPostsFloodRequest,
+    functions.messages.SearchRequest,
 )
 FLOOD_WAIT_ERRORS = (errors.FloodWaitError, errors.FloodPremiumWaitError)
 
@@ -33,15 +35,22 @@ class SearchCooldown(Exception):
     """This public search must wait; other priority reads may proceed immediately."""
 
 
-SEARCH_READS = (functions.channels.SearchPostsRequest, functions.stories.SearchPostsRequest)
+SEARCH_READS = (
+    functions.channels.SearchPostsRequest,
+    functions.stories.SearchPostsRequest,
+    functions.messages.SearchRequest,
+)
 
 
 def reserve_search_dispatch(store, request):
     if type(request) not in SEARCH_READS:
         return
     now = time.time()
-    digest = hashlib.sha256(request.hashtag.lstrip("#").casefold().encode()).hexdigest()
-    key = f"public_search_dispatch:{type(request).__module__}:{digest}"
+    scoped = type(request) is functions.messages.SearchRequest
+    term = request.q if scoped else request.hashtag.lstrip("#")
+    digest = hashlib.sha256(term.casefold().encode()).hexdigest()
+    scope = f":{request.peer.channel_id}" if scoped else ""
+    key = f"public_search_dispatch:{type(request).__module__}{scope}:{digest}"
     with store.db:
         claim = store.db.execute(
             "INSERT INTO state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE "
@@ -52,9 +61,64 @@ def reserve_search_dispatch(store, request):
         raise SearchCooldown("Public search dispatch is limited to once per30 seconds")
 
 
+def _safe_scoped_search(request):
+    peer = request.peer
+    if (
+        type(peer) is not types.InputPeerChannel
+        or type(peer.channel_id) is not int
+        or peer.channel_id <= 0
+        or type(peer.access_hash) is not int
+        or not peer.access_hash
+        or not isinstance(request.q, str)
+        or not request.q.strip()
+        or len(request.q) > 80
+        or type(request.limit) is not int
+        or not 1 <= request.limit <= 20
+        or type(request.filter) is not types.InputMessagesFilterEmpty
+        or any(
+            getattr(request, k) is not None
+            for k in ("from_id", "saved_peer_id", "saved_reaction", "top_msg_id")
+        )
+        or any(
+            type(getattr(request, k)) is not int or getattr(request, k) != 0
+            for k in ("offset_id", "add_offset", "max_id", "min_id", "hash")
+        )
+        or any(
+            type(getattr(request, k)) is not int or not 0 <= getattr(request, k) < 2**31
+            for k in ("min_date", "max_date")
+        )
+        or request.max_date != 0
+        and request.max_date < request.min_date
+    ):
+        raise ValueError("Only bounded first-page public-channel search permitted")
+    return functions.messages.SearchRequest(
+        types.InputPeerChannel(peer.channel_id, peer.access_hash),
+        request.q,
+        types.InputMessagesFilterEmpty(),
+        request.min_date,
+        request.max_date,
+        0,
+        0,
+        request.limit,
+        0,
+        0,
+        0,
+    )
+
+
 def safe_read_request(request):
     if type(request) not in READS:
         raise ValueError("Only explicitly allowlisted read-only methods are permitted")
+    if type(request) is functions.messages.SearchRequest:
+        return _safe_scoped_search(request)
+    if type(request) is functions.channels.CheckSearchPostsFloodRequest:
+        if request.query is not None and (
+            not isinstance(request.query, str)
+            or not request.query.strip()
+            or len(request.query) > 80
+        ):
+            raise ValueError("Bounded nonempty public search query required")
+        return functions.channels.CheckSearchPostsFloodRequest(query=request.query)
     if type(request) is functions.channels.GetFullChannelRequest:
         channel = request.channel
         if (
@@ -188,6 +252,8 @@ class Reader:
                     if type(outgoing) is functions.channels.SearchPostsRequest
                     else "stories.searchPosts"
                     if type(outgoing) is functions.stories.SearchPostsRequest
+                    else "messages.search"
+                    if type(outgoing) is functions.messages.SearchRequest
                     else type(outgoing).__name__
                 )
                 try:

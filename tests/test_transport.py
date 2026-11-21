@@ -9,6 +9,111 @@ from craft_hunter.storage import Store
 from craft_hunter.transport import BudgetExhausted, Reader
 
 
+def test_search_quota_check_is_read_only_and_copies_query():
+    from craft_hunter.transport import safe_read_request
+
+    request = functions.channels.CheckSearchPostsFloodRequest(query="крафт")
+    outgoing = safe_read_request(request)
+    request.query = "other"
+    assert outgoing.query == "крафт" and outgoing is not request
+
+
+@pytest.mark.parametrize("query", ["", "x" * 81, 123])
+def test_search_quota_rejects_invalid_query(query):
+    from craft_hunter.transport import safe_read_request
+
+    with pytest.raises(ValueError):
+        safe_read_request(functions.channels.CheckSearchPostsFloodRequest(query=query))
+
+
+def scoped_search(**changes):
+    return functions.messages.SearchRequest(
+        **(
+            dict(
+                peer=types.InputPeerChannel(7, 8),
+                q="craft",
+                filter=types.InputMessagesFilterEmpty(),
+                min_date=0,
+                max_date=0,
+                offset_id=0,
+                add_offset=0,
+                limit=20,
+                max_id=0,
+                min_id=0,
+                hash=0,
+            )
+            | changes
+        )
+    )
+
+
+def test_scoped_public_search_copies_peer_and_has_no_payment_field():
+    from craft_hunter.transport import safe_read_request
+
+    request = scoped_search()
+    outgoing = safe_read_request(request)
+    request.peer.channel_id = 99
+    assert outgoing.peer.channel_id == 7 and outgoing.q == "craft"
+    assert not hasattr(outgoing, "allow_paid_stars")
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"peer": types.InputPeerUser(7, 8)},
+        {"limit": 21},
+        {"limit": True},
+        {"q": ""},
+        {"q": "x" * 81},
+        {"offset_id": 1},
+        {"hash": 1},
+        {"from_id": types.InputPeerUser(7, 8)},
+        {"min_date": -1},
+        {"filter": types.InputMessagesFilterPhotos()},
+    ],
+)
+def test_scoped_search_private_or_unbounded_variants_rejected(changes):
+    from craft_hunter.transport import safe_read_request
+
+    with pytest.raises(ValueError):
+        safe_read_request(scoped_search(**changes))
+
+
+def test_scoped_search_physical_gate_persists_across_readers(tmp_path, monkeypatch):
+    from craft_hunter import transport
+
+    clock = Clock()
+    clock.now = 100
+    monkeypatch.setattr(transport.time, "time", lambda: clock.now)
+    calls = []
+
+    async def rpc(request):
+        calls.append(clock.now)
+        return "public"
+
+    with Store(tmp_path / "db") as first, Store(tmp_path / "db") as second:
+        a = Reader(rpc, first, clock=lambda: clock.now, sleep=clock.sleep)
+        b = Reader(rpc, second, clock=lambda: clock.now, sleep=clock.sleep)
+        asyncio.run(a.call(scoped_search()))
+        with pytest.raises(transport.SearchCooldown):
+            asyncio.run(b.call(scoped_search()))
+        clock.now = 130
+        asyncio.run(b.call(scoped_search()))
+    assert calls == [100, 130]
+
+
+def test_scoped_search_does_not_retry_network_failures(tmp_path):
+    calls = []
+
+    async def rpc(request):
+        calls.append(1)
+        raise OSError("offline")
+
+    with Store(tmp_path / "db") as store, pytest.raises(OSError):
+        asyncio.run(Reader(rpc, store, interval=0).call(scoped_search()))
+    assert len(calls) == 1
+
+
 def test_channel_metadata_request_is_owned_and_not_a_write():
     from craft_hunter.transport import safe_read_request
 

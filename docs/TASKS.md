@@ -1,6 +1,6 @@
 # Задачи и критерии приёмки
 
-## Текущий приоритет21.11 — крафт-охота
+## Текущий приоритет22.11 — крафт-охота
 
 - [x] Native departure hunt30min/162RPC,4 фактически unlisted inputs,0fresh.
 - [x] Поздний кандидат завершён отдельно:484.224s/18RPC, повторный листинг без крафта.
@@ -13,9 +13,16 @@
 - [x] Tonnel public EN/RU по600s/63RPC:6 разных target gifts/4 новых к локальным
   наборам owners,0fresh; reproducible CLI, source/vault/duration preflight.
 - [x] Counter/linked-discussion/third-collection гипотезы реально проверены.
-- [ ] Часовой профильный опыт3600s/300RPC — запущен; ждать actual summary.
+- [x] Часовой профильный опыт завершён:3600.048s watch/259RPC/0fresh/0errors;
+  CPU/RAM измерены, own control19 SENT.
+- [x] Native craft_chance_permille вместо двухтипного allowlist; дополнительные
+  crafted-модели Calendar/Bells подтверждены,756 tests/independent review.
+- [x] Ограниченный public-chat text search, положительные контроли и новые
+  кандидаты2+3 у разных владельцев;600s/30s watch без переходов.
+- [ ] Новый bounded час active-hour-20261122: heartbeat с3 inputs принят,
+  actual completion/новый craft ещё нужны.
 
-Последние живые результаты: [PUBLIC_SOURCE_YIELD_REPORT](PUBLIC_SOURCE_YIELD_REPORT.md).
+Последние живые результаты: [NATIVE_INPUT_REPORT](NATIVE_INPUT_REPORT.md).
 
 - [x] Восемь owner-статусов; только HUMAN_CONTACTABLE_FREE проходит дальше.
 - [x] Account/owner/price/TTL повторно проверяются перед native HTTP dispatch.

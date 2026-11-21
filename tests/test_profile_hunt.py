@@ -15,6 +15,51 @@ def test_profile_batch_module_exists():
     assert importlib.util.find_spec("craft_hunter.profile_hunt") is not None
 
 
+@pytest.mark.parametrize(
+    "chance,expected",
+    [
+        (125, True),
+        (1000, True),
+        (None, False),
+        (True, False),
+        (0, False),
+        (1001, False),
+        ("125", False),
+    ],
+)
+def test_native_input_uses_instance_signal_not_collection_allowlist(chance, expected):
+    from craft_hunter.profile_hunt import native_craft_input
+
+    gift = raw(1)
+    gift.update(gift_id=9000, craft_chance_permille=chance)
+    assert native_craft_input(gift) is expected
+
+
+@pytest.mark.parametrize("chance", [150, None])
+def test_new_collection_transition_still_requires_same_direct_native_proof(tmp_path, chance):
+    async def scenario(store):
+        reader = FakeReader()
+        original = raw(1)
+        original.update(gift_id=9000, craft_chance_permille=chance)
+        reader.rows = [original, raw(2)]
+        hunt = hunt_for(store, reader)
+        await hunt.cycle(now=0, wall=1000)
+        current = raw(1, crafted=True)
+        current["gift_id"] = 9000
+        reader.rows = [current, raw(2)]
+        reader.direct["Example-1"] = current
+        await hunt.cycle(now=30, wall=1030)
+        (event,) = store.events()
+        assert event["kind"] == "confirmed_transition" and event["delivery"] == "disabled"
+        proof = store.get_state("transition_evidence:" + event["event_key"])
+        assert proof["ordinary_before"]["raw"]["gift_id"] == 9000
+        assert proof["direct_verified"]["raw"]["crafted"] is True
+        assert len(reader.requests) == 3
+
+    with Store(tmp_path / "db") as store:
+        asyncio.run(scenario(store))
+
+
 def test_transition_evidence_preserves_actual_public_source_channel(tmp_path):
     from craft_hunter.profile_hunt import ProfileHunt
 
@@ -50,6 +95,7 @@ def test_summary_separates_supported_inputs_from_ordinary_other_collections(tmp_
         reader = FakeReader()
         other = raw(4)
         other["gift_id"] = 9000
+        other["craft_chance_permille"] = None
         reader.rows = [raw(1), raw(2, crafted=True), raw(3, burned=True), other]
         hunt = hunt_for(store, reader)
         await hunt.cycle(now=0, wall=1000)
@@ -82,6 +128,7 @@ def test_run_does_not_poll_profiles_without_supported_inputs(tmp_path, monkeypat
             assert type(request) is functions.payments.GetSavedStarGiftsRequest
             gift = raw(1)
             gift["gift_id"] = 9000
+            gift["craft_chance_permille"] = None
             return SimpleNamespace(gifts=[{"gift": gift}], count=1, next_offset=None)
 
     async def bootstrap(reader):
@@ -110,6 +157,7 @@ def raw(number, *, crafted=False, burned=False, identity=None, owner=2):
         "title": "Example",
         "num": number,
         "crafted": crafted,
+        "craft_chance_permille": 125,
         "burned": burned,
         "owner_id": {"_": "PeerUser", "user_id": owner} if owner else None,
         "attributes": [

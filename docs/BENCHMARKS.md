@@ -1,3 +1,5 @@
+**Обновление22.11:** предыдущий час завершён (3600.048s watch/259RPC/0fresh/0errors); новый bounded active-source час запущен. Детали и ограничения: [NATIVE_INPUT_REPORT](NATIVE_INPUT_REPORT.md). Старые упоминания ongoing ниже — исторический снимок21.11.
+
 # Измерения и правила интерпретации
 
 **Новая серия17.11:** baseline1200.91s/164RPC/0errors/peak70,242,304 bytes/CPU12.48s;

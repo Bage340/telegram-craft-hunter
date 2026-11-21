@@ -32,7 +32,21 @@ from .vault import restrict_directory
 
 SOURCE = "public_actor_profile_batch"
 CHANNEL = "portals_gamers"
+# Kept for older local pilot scripts; live input selection uses the native instance signal.
 COLLECTIONS = {5775966332847654507, 5832279504491381684}
+
+
+def native_craft_input(gift):
+    """Positive native contribution; missing eligibility remains unknown."""
+    raw = as_dict(gift)
+    return (
+        isinstance(raw, dict)
+        and raw.get("_") == "StarGiftUnique"
+        and not raw.get("crafted")
+        and not raw.get("burned")
+        and type(raw.get("craft_chance_permille")) is int
+        and 0 < raw["craft_chance_permille"] <= 1000
+    )
 
 
 @dataclass
@@ -52,6 +66,7 @@ class Observation:
                 "title",
                 "num",
                 "crafted",
+                "craft_chance_permille",
                 "burned",
                 "owner_id",
                 "owner_name",
@@ -276,10 +291,9 @@ class ProfileHunt:
                     "initial_historical_crafted" if gift.crafted else "initial_ordinary"
                 ] += int(not gift.burned)
             if gift.crafted and not gift.burned and transition:
-                if int(gift.gift_id) not in COLLECTIONS:
-                    self.counts["unsupported_transition_candidates"] += 1
-                    page[slug] = before
-                elif not await self._confirm(actor, before, current):
+                if not native_craft_input(before.raw):
+                    self.counts["unanticipated_native_transition"] += 1
+                if not await self._confirm(actor, before, current):
                     page[slug] = before
             else:
                 self.pending.pop((actor, slug), None)
@@ -351,10 +365,9 @@ class ProfileHunt:
             "profiles": list(self.profiles.values()),
             "unique_instances": len({o.gift.id for p in self.entries.values() for o in p.values()}),
             "supported_ordinary_inputs": sum(
-                not o.gift.crafted and not o.gift.burned and int(o.gift.gift_id) in COLLECTIONS
-                for page in self.entries.values()
-                for o in page.values()
+                native_craft_input(o.raw) for page in self.entries.values() for o in page.values()
             ),
+            "input_selection": "native_positive_craft_chance",
             "pending_verifications": len(self.pending),
             "notifications_sent": 0,
             "craft_time": None,
