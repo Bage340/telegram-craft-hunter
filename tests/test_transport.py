@@ -1,12 +1,81 @@
 import asyncio
 
 import pytest
-from telethon import errors, functions
+from telethon import errors, functions, types
 
 from craft_hunter.config import Config
 from craft_hunter.scheduler import Scanner
 from craft_hunter.storage import Store
 from craft_hunter.transport import BudgetExhausted, Reader
+
+
+def test_single_attempt_reader_does_not_retry_ordinary_reads(tmp_path):
+    calls = []
+
+    async def rpc(request):
+        calls.append(type(request).__name__)
+        raise OSError("temporary")
+
+    with Store(tmp_path / "db") as store:
+        reader = Reader(rpc, store, interval=0, max_attempts=1)
+        with pytest.raises(OSError):
+            asyncio.run(reader.call(functions.payments.GetUniqueStarGiftRequest("Example-1")))
+        assert reader.calls == 1
+    assert calls == ["GetUniqueStarGiftRequest"]
+
+
+@pytest.mark.parametrize("attempts", [0, 4, True, 1.5, "1"])
+def test_reader_rejects_invalid_retry_cap(tmp_path, attempts):
+    with Store(tmp_path / "db") as store:
+        with pytest.raises(ValueError, match="max_attempts"):
+            Reader(None, store, max_attempts=attempts)
+
+
+def history_request(**changes):
+    return functions.messages.GetHistoryRequest(
+        **(
+            {
+                "peer": types.InputPeerChannel(7, 9),
+                "offset_id": 0,
+                "offset_date": None,
+                "add_offset": 0,
+                "limit": 50,
+                "max_id": 0,
+                "min_id": 0,
+                "hash": 0,
+            }
+            | changes
+        )
+    )
+
+
+def test_bounded_channel_history_read_owns_outgoing_peer(tmp_path):
+    original = history_request()
+
+    async def rpc(request):
+        assert request is not original and request.peer is not original.peer
+        assert request.peer.channel_id == 7 and request.limit == 50
+        return "public_metadata"
+
+    with Store(tmp_path / "db") as store:
+        assert asyncio.run(Reader(rpc, store).call(original)) == "public_metadata"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"peer": types.InputPeerUser(1, 2)},
+        {"limit": 1000},
+        {"limit": True},
+        {"offset_id": 1},
+        {"add_offset": -1},
+        {"hash": 1},
+    ],
+)
+def test_history_guard_rejects_private_peer_or_unbounded_reads(tmp_path, changes):
+    with Store(tmp_path / "db") as store:
+        with pytest.raises(ValueError):
+            asyncio.run(Reader(None, store).call(history_request(**changes)))
 
 
 def hashtag_request(**changes):

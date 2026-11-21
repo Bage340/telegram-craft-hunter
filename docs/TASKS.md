@@ -1,6 +1,15 @@
 # Задачи и критерии приёмки
 
-## Текущий приоритет17.11 — крафт-охота
+## Текущий приоритет21.11 — крафт-охота
+
+- [x] Native departure hunt30min/162RPC,4 фактически unlisted inputs,0fresh.
+- [x] Поздний кандидат завершён отдельно:484.224s/18RPC, повторный листинг без крафта.
+- [x] Независимый community seed без join:2 новых автора/51 profile gifts,
+  один ordinary input наблюдён190.703s/9RPC,0fresh.
+- [x] Batch-проверка public profiles и ранний выход при0supported inputs,23 targeted tests; полный набор705 PASS.
+- [ ] Подтверждённый переход неизвестного пользователя: цель остаётся открытой.
+
+Последние живые результаты: [TRANSITION_HUNT_REPORT](TRANSITION_HUNT_REPORT.md).
 
 - [x] Восемь owner-статусов; только HUMAN_CONTACTABLE_FREE проходит дальше.
 - [x] Account/owner/price/TTL повторно проверяются перед native HTTP dispatch.

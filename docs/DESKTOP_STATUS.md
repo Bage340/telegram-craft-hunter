@@ -1,3 +1,28 @@
+# Состояние поставки —21.11.2026
+
+Последние реальные результаты: [TRANSITION_HUNT_REPORT](TRANSITION_HUNT_REPORT.md).
+Главная цель остаётся OPEN:0 подтверждённых fresh unknown crafts.
+Native30min/162RPC/4unlisted ordinary inputs; поздний input18RPC relisted безкрафта.
+Community seed190.703s/9RPC; batch600.009s/23RPC оказался без supported inputs.
+Wider8authors/11RPC также без inputs. Исправление stop проверено installed live:
+6.401s/4RPC/no_supported_inputs/0errors. Не выдавать unsupported ordinary за cohort.
+
+705 pytest PASS в1_working и clean source export; Ruff/pip PASS,
+независимый review GO. Aislop81/security0/fixable0; существующий clipboard
+false positive разобран, новые file-size/canonical-URL advisories рассмотрены.
+52 installed Python modules совпали SHA-256 с исходниками, private entries0.
+Wheel SHA-256:c6cc011a1474a7581301eadf57a5f722c17ab6f0a5d00984202caf38ca45ff77.
+Предыдущая версия сохранена в runtime release-backups. Сессия работает,
+main199 snapshots/quick_check=ok,bot quick_check=ok,3 ready topics.
+Обработчик команд запущен на12h, его heartbeat listening подтверждён.
+User-session experiments завершены; непрерывный craft monitor не заявлен.
+
+Публикация этой серии ведётся через [PR#11](https://github.com/Bage340/telegram-craft-hunter/pull/11)
+в проверенный private repository. Окончательный статус commit/checks/merge доступен
+на PR/Actions; снимки предыдущих поставок ниже сохранены как история.
+
+---
+
 # Состояние поставки — 17.11.2026
 
 **Последнее продолжение:** [PUBLIC_DISCOVERY_REPORT](PUBLIC_DISCOVERY_REPORT.md) —

@@ -105,3 +105,23 @@ Search RPC min/median/max:153.21/240.42/485.27ms(n13),
 Это RPC processing, не craft→detect latency; fresh0, глобальный recallUNKNOWN.
 Более ранние gated batches не скрыты: [PUBLIC_DISCOVERY_REPORT](PUBLIC_DISCOVERY_REPORT.md).
 
+## Live transition hunt21.11
+
+Native departure1800.011s/162 explicit RPC,35 different probes/4 unlisted
+ordinary inputs,66 follow-ups/0fresh/0errors. GetResale n60 p50/p90/p95:
+203.22/233.24/245.87ms; GetUnique n101:74.22/121.53/144.23ms.
+Это request processing, не craft latency. Средняя частота0.090RPC/s.
+Sampled RSS launcher+worker78.04–78.42MiB; CPU6.5625s/1189.77wall≈0.55% одного
+ядра; не непрерывный peak и не SLA. Поздний кандидат484.224s/18RPC: relisted.
+Community pilot190.703s/9RPC:50 сообщений/2 автора/51 profile gifts,
+один ordinary input/3 follow-ups/0fresh. Batch и границы метрик:
+[TRANSITION_HUNT_REPORT](TRANSITION_HUNT_REPORT.md).
+
+
+Batch21.11:600.009s/23RPC,20 profile pages/40 rows with repeats/2 different gifts,
+оба другой коллекции, supported inputs0. GetSaved n20 p50/p90/p95:
+89.15/101.18/103.88ms. Не craft latency и не пригодная craft-когорта.
+После исправления bootstrap3RPC/4.453s/no eligible authors.
+Без emoji:8 actual authors/11 profile gifts/11RPC/20.413s,0supported inputs,
+пустой долгий watch не начат. Owner-control8.603s/5RPC:direct owner не подтверждён,
+contact requirements не запрашивались, FREE0. Всё read-only.
