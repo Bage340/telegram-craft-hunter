@@ -22,7 +22,13 @@
 - [ ] Новый bounded час active-hour-20261122: heartbeat с3 inputs принят,
   actual completion/новый craft ещё нужны.
 
-Последние живые результаты: [NATIVE_INPUT_REPORT](NATIVE_INPUT_REPORT.md).
+- [x] Rolling-public-activity код/17targeted tests/independent review; source/dedup/
+  caps/partial counters/timeout и launch uncertainty проверены офлайн.
+- [ ] Rolling600s и Calendar/Bells600s: coordinator waiting, live ещё не принят.
+- [ ] Native passive public Updates через getChannelDifference — bounded pilot
+  по документированному non-member механизму, без глобальных craft-обещаний.
+
+Последнее продолжение: [ACTIVITY_EXPERIMENT_REPORT](ACTIVITY_EXPERIMENT_REPORT.md).
 
 - [x] Восемь owner-статусов; только HUMAN_CONTACTABLE_FREE проходит дальше.
 - [x] Account/owner/price/TTL повторно проверяются перед native HTTP dispatch.
