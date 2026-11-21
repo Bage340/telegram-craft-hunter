@@ -9,6 +9,33 @@ from craft_hunter.storage import Store
 from craft_hunter.transport import BudgetExhausted, Reader
 
 
+def test_channel_metadata_request_is_owned_and_not_a_write():
+    from craft_hunter.transport import safe_read_request
+
+    request = functions.channels.GetFullChannelRequest(types.InputChannel(10, 20))
+    outgoing = safe_read_request(request)
+    request.channel.access_hash = 99
+    assert type(outgoing) is functions.channels.GetFullChannelRequest
+    assert outgoing.channel.channel_id == 10 and outgoing.channel.access_hash == 20
+
+
+@pytest.mark.parametrize(
+    "peer",
+    [
+        types.InputChannelEmpty(),
+        types.InputPeerUser(10, 20),
+        types.InputChannel(0, 20),
+        types.InputChannel(10, 0),
+        types.InputChannel(True, 20),
+    ],
+)
+def test_channel_metadata_rejects_ambiguous_peers(peer):
+    from craft_hunter.transport import safe_read_request
+
+    with pytest.raises(ValueError):
+        safe_read_request(functions.channels.GetFullChannelRequest(peer))
+
+
 def test_single_attempt_reader_does_not_retry_ordinary_reads(tmp_path):
     calls = []
 

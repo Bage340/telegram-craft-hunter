@@ -104,7 +104,10 @@ def _owned(raw, actor):
 
 
 class ProfileHunt:
-    def __init__(self, store, reader, peers):
+    def __init__(self, store, reader, peers, *, source_channel=CHANNEL):
+        source_channel, _ = entity_username({"username": source_channel})
+        if source_channel is None:
+            raise ValueError("Explicit public source channel username required")
         if (
             not 1 <= len(peers) <= 2
             or any(
@@ -119,6 +122,7 @@ class ProfileHunt:
         ):
             raise ValueError("One or two verified public authors required")
         self.store, self.reader, self.peers = store, reader, peers
+        self.source_channel = source_channel
         self.engine = Engine(store)
         self.entries: dict[int, dict[str, Observation]] = {p.user_id: {} for p in peers}
         self.pending: dict[tuple[int, str], Observation] = {}
@@ -225,7 +229,7 @@ class ProfileHunt:
             "direct_verified": direct.evidence(),
             "profile_owner_provenance": {
                 "actor_id": actor,
-                "channel_username": CHANNEL,
+                "channel_username": self.source_channel,
                 "source": "raw_profile_owner_peer_match",
             },
             "direct_owner_status": owner_status,
@@ -340,6 +344,7 @@ class ProfileHunt:
     def summary(self):
         return {
             "scope": "bounded_public_author_profile_first_pages",
+            "source_channel": self.source_channel,
             "counts": dict(self.counts),
             "failures": dict(self.failures),
             "owner_statuses": dict(self.owner_statuses),

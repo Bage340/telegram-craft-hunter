@@ -20,6 +20,7 @@ READS = (
     functions.channels.SearchPostsRequest,
     functions.stories.SearchPostsRequest,
     functions.messages.GetHistoryRequest,
+    functions.channels.GetFullChannelRequest,
 )
 FLOOD_WAIT_ERRORS = (errors.FloodWaitError, errors.FloodPremiumWaitError)
 
@@ -54,6 +55,19 @@ def reserve_search_dispatch(store, request):
 def safe_read_request(request):
     if type(request) not in READS:
         raise ValueError("Only explicitly allowlisted read-only methods are permitted")
+    if type(request) is functions.channels.GetFullChannelRequest:
+        channel = request.channel
+        if (
+            type(channel) is not types.InputChannel
+            or type(channel.channel_id) is not int
+            or channel.channel_id <= 0
+            or type(channel.access_hash) is not int
+            or not channel.access_hash
+        ):
+            raise ValueError("Explicit channel identity and usable hash required")
+        return functions.channels.GetFullChannelRequest(
+            types.InputChannel(channel.channel_id, channel.access_hash)
+        )
     if type(request) is functions.messages.GetHistoryRequest:
         if (
             type(request.peer) is not types.InputPeerChannel

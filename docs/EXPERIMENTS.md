@@ -90,3 +90,12 @@ TDD исправил бесполезный polling при0supported, полны
 Живой повтор4.453s/3RPC: no eligible emoji authors. Более широкий seed8авторов
 без emoji20.413s/11RPC дал11публичных gifts/0supported inputs; watch не начат.
 Owner control5RPC не подтвердил profile owner прямым ответом; FREE не заявлен.
+
+## Public source yield21.11
+
+Native repeat1800.015s/92RPC/1admission/0fresh, control message17. Portals metadata
+3RPC/nolink, sampleactual6authors9RPC/0inputs, thirdtype2RPC/52models0crafted,
+counter5RPC listing-like. TonnelEN/RU по600s actualwatch+44.46sseed/63RPC:
+6different target IDs/4local-new owners,0craft/0errors. CLI+provenance исправлены,
+726 tests. Следующий1h/300RPC run started с4inputs; пока не finished. Полная
+методика и доказательные границы: PUBLIC_SOURCE_YIELD_REPORT.md.
