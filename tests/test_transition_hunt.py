@@ -358,3 +358,21 @@ def test_atomic_summary_does_not_overwrite_hardlinked_file(tmp_path):
     transition_hunt._write_json(path, {"counts": {"cycles": 1}})
     assert original.read_text() == "private original"
     assert json.loads(path.read_text()) == {"counts": {"cycles": 1}}
+
+
+def test_additional_seed_source_retains_its_provenance(tmp_path):
+    async def scenario(store):
+        reader = FakeReader()
+        hunt = TransitionHunt(Config(), store, reader, [7], source="public_actor_profile_seed")
+        reader.pages[7] = [raw(1)]
+        await hunt.cycle(now=0, wall=1000)
+        reader.pages[7] = []
+        reader.gifts["Example-1"] = raw(1, listed=False)
+        await hunt.cycle(now=60, wall=1060)
+        reader.gifts["Example-1"] = raw(1, listed=False, crafted=True)
+        await hunt.cycle(now=90, wall=1090)
+        await hunt.cycle(now=120, wall=1120)
+        assert store.events()[0]["source"] == "public_actor_profile_seed"
+
+    with Store(tmp_path / "db") as store:
+        asyncio.run(scenario(store))

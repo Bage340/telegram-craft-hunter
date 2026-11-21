@@ -61,13 +61,16 @@ class _Pending:
 
 
 class TransitionHunt:
-    def __init__(self, config, store, reader, gift_ids):
+    def __init__(self, config, store, reader, gift_ids, *, source=SOURCE):
         if (
             not 1 <= len(gift_ids) <= 2
             or len(set(gift_ids)) != len(gift_ids)
             or any(type(i) is not int or not 0 < i < 2**63 for i in gift_ids)
         ):
             raise ValueError("One or two explicit collection IDs required")
+        if source not in {SOURCE, "public_actor_profile_seed"}:
+            raise ValueError("Explicit supported seed provenance required")
+        self.source = source
         self.store, self.reader = store, reader
         self.capture = _CapturedReader(reader)
         self.monitor = Monitor(
@@ -162,7 +165,7 @@ class TransitionHunt:
             if slug in self.watches or slug in self.departures:
                 self._finish(slug)
                 self.counts["page_reappearances"] += 1
-            self.monitor.engine.observe(gift, SOURCE, wall)
+            self.monitor.engine.observe(gift, self.source, wall)
         self.pages[gift_id] = page
         self.counts["source_pages"] += 1
         self.counts["source_rows"] += len(page)
@@ -207,7 +210,7 @@ class TransitionHunt:
                     "INSERT OR IGNORE INTO state VALUES(?,?)",
                     ("transition_evidence:" + event_key, json.dumps(proof)),
                 )
-        event = self.monitor.engine.observe(gift, SOURCE, pending.detected_at)
+        event = self.monitor.engine.observe(gift, self.source, pending.detected_at)
         self._finish(slug)
         if not event:
             return
@@ -276,12 +279,12 @@ class TransitionHunt:
         gift = replace(gift, slug=slug)
         self.departures.pop(slug, None)
         if gift.id != entry.gift.id or gift.burned:
-            self.monitor.engine.observe(gift, SOURCE, wall)
+            self.monitor.engine.observe(gift, self.source, wall)
             self.counts["burned_inputs" if gift.burned else "changed_instances"] += 1
             self._finish(slug)
         elif raw.get("resell_amount"):
             if not gift.crafted:
-                self.monitor.engine.observe(gift, SOURCE, wall)
+                self.monitor.engine.observe(gift, self.source, wall)
             self.counts["still_or_again_listed"] += 1
             self._finish(slug)
         elif gift.crafted:
@@ -292,7 +295,7 @@ class TransitionHunt:
             self._failure("lookup_payload", ValueError())
             self._finish(slug)
         else:
-            self.monitor.engine.observe(gift, SOURCE, wall)
+            self.monitor.engine.observe(gift, self.source, wall)
             if slug not in self.watches:
                 self.counts["unlisted_admissions"] += 1
             self.watches[slug] = entry

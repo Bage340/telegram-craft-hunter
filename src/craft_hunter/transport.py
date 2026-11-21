@@ -3,7 +3,7 @@ import hashlib
 import re
 import time
 
-from telethon import errors, functions
+from telethon import errors, functions, types
 
 from .storage import Store
 
@@ -19,6 +19,7 @@ READS = (
     functions.users.GetRequirementsToContactRequest,
     functions.channels.SearchPostsRequest,
     functions.stories.SearchPostsRequest,
+    functions.messages.GetHistoryRequest,
 )
 FLOOD_WAIT_ERRORS = (errors.FloodWaitError, errors.FloodPremiumWaitError)
 
@@ -53,6 +54,38 @@ def reserve_search_dispatch(store, request):
 def safe_read_request(request):
     if type(request) not in READS:
         raise ValueError("Only explicitly allowlisted read-only methods are permitted")
+    if type(request) is functions.messages.GetHistoryRequest:
+        if (
+            type(request.peer) is not types.InputPeerChannel
+            or type(request.peer.channel_id) is not int
+            or request.peer.channel_id <= 0
+            or type(request.peer.access_hash) is not int
+            or not request.peer.access_hash
+            or type(request.limit) is not int
+            or not 1 <= request.limit <= 50
+            or request.offset_date is not None
+            or any(
+                type(value) is not int or value != 0
+                for value in (
+                    request.offset_id,
+                    request.add_offset,
+                    request.max_id,
+                    request.min_id,
+                    request.hash,
+                )
+            )
+        ):
+            raise ValueError("Only bounded first-page channel history metadata permitted")
+        return functions.messages.GetHistoryRequest(
+            peer=types.InputPeerChannel(request.peer.channel_id, request.peer.access_hash),
+            offset_id=0,
+            offset_date=None,
+            add_offset=0,
+            limit=request.limit,
+            max_id=0,
+            min_id=0,
+            hash=0,
+        )
     if type(request) is functions.channels.SearchPostsRequest:
         if (
             request.allow_paid_stars is not None

@@ -73,3 +73,20 @@ gift controls через существующую защищённую сесс�
 Методика, measured timings, исключённые pinned/expired stories, ошибки четырёх
 исторических lookup и reproducible CLI: [PUBLIC_DISCOVERY_REPORT](PUBLIC_DISCOVERY_REPORT.md).
 
+## Продолжение21.11: native departure и community profiles
+
+Завершены настоящие30min native/162RPC, community190.703s/9RPC и наблюдение
+позднего input484.224s/18RPC:0fresh,0errors,0торговых уведомлений.
+Найдены новые авторы через официальную доступную историю публичного чата без
+join. Batch сравнивает owned gifts всей первой страницы и проверяет переход
+getUnique; первый запуск прерван, исходные данные сохранены, повтор отдельный.
+Внешние UI claims не ground truth. Методика, конкретные размеры выборки и
+окончательные batch данные: [TRANSITION_HUNT_REPORT](TRANSITION_HUNT_REPORT.md).
+
+
+Повтор batch600.009s/23RPC завершён, но2 ordinary gifts — другая коллекция,
+supported inputs0; это discovery/plumbing контроль, не10min пригодной когорты.
+TDD исправил бесполезный polling при0supported, полный набор705 PASS.
+Живой повтор4.453s/3RPC: no eligible emoji authors. Более широкий seed8авторов
+без emoji20.413s/11RPC дал11публичных gifts/0supported inputs; watch не начат.
+Owner control5RPC не подтвердил profile owner прямым ответом; FREE не заявлен.
