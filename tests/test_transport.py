@@ -9,6 +9,28 @@ from craft_hunter.storage import Store
 from craft_hunter.transport import BudgetExhausted, Reader
 
 
+def test_single_attempt_reader_does_not_retry_ordinary_reads(tmp_path):
+    calls = []
+
+    async def rpc(request):
+        calls.append(type(request).__name__)
+        raise OSError("temporary")
+
+    with Store(tmp_path / "db") as store:
+        reader = Reader(rpc, store, interval=0, max_attempts=1)
+        with pytest.raises(OSError):
+            asyncio.run(reader.call(functions.payments.GetUniqueStarGiftRequest("Example-1")))
+        assert reader.calls == 1
+    assert calls == ["GetUniqueStarGiftRequest"]
+
+
+@pytest.mark.parametrize("attempts", [0, 4, True, 1.5, "1"])
+def test_reader_rejects_invalid_retry_cap(tmp_path, attempts):
+    with Store(tmp_path / "db") as store:
+        with pytest.raises(ValueError, match="max_attempts"):
+            Reader(None, store, max_attempts=attempts)
+
+
 def hashtag_request(**changes):
     from telethon import types
 

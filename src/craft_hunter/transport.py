@@ -110,10 +110,14 @@ class Reader:
         interval=2.0,
         timeout=20.0,
         budget=120,
+        max_attempts=3,
         clock=time.monotonic,
         sleep=asyncio.sleep,
     ):
+        if type(max_attempts) is not int or not 1 <= max_attempts <= 3:
+            raise ValueError("max_attempts must be an integer from1 to3")
         self.rpc, self.store = rpc, store
+        self.max_attempts = max_attempts
         self.interval, self.timeout, self.budget = interval, timeout, budget
         self.clock, self.sleep = clock, sleep
         self.calls = 0
@@ -123,7 +127,7 @@ class Reader:
     async def call(self, request):
         safe_read_request(request)
         async with self.lock:
-            for attempt in range(3):
+            for attempt in range(self.max_attempts):
                 if self.calls >= self.budget:
                     raise BudgetExhausted("Explicit MTProto read budget exhausted")
                 await self.sleep(max(0, self.next_at - self.clock()))
@@ -158,7 +162,7 @@ class Reader:
                         method, "error", self.clock() - started, type(exc).__name__
                     )
                     self.next_at = max(self.next_at, self.clock() + 2**attempt)
-                    if type(outgoing) in SEARCH_READS or attempt == 2:
+                    if type(outgoing) in SEARCH_READS or attempt + 1 == self.max_attempts:
                         raise
                 except errors.RPCError as exc:
                     self.store.record_request(
