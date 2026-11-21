@@ -1,6 +1,6 @@
 # Telegram Craft Hunter — МАСТЕР-ПЛАН v1.3
 
-**Текущий приоритет21.11: крафт-охота, только бесплатно контактируемые люди. Активная разработка флиппинга приостановлена, модули сохранены. Последнее продолжение — раздел54 и PUBLIC_SOURCE_YIELD_REPORT.md; прежние owner/MRKT/market результаты сохранены.**
+**Текущий приоритет22.11: крафт-охота, только бесплатно контактируемые люди. Активная разработка флиппинга приостановлена, модули сохранены. Последнее продолжение — раздел55 и NATIVE_INPUT_REPORT.md; прежние owner/MRKT/market результаты сохранены.**
 
 **Дата фиксации:** 13.11.2026; **обновление v1.2:** 13.11.2026  
 **Назначение:** единый рабочий документ пользователя, ChatGPT и Codex; хранит стратегию, архитектуру, решения, ограничения, бэклог, результаты проверок и историю изменений.  
@@ -1481,3 +1481,28 @@ supported inputs у4 владельцев, не пересекающихся с 
 Часовой3600s/300RPC опыт запущен с4 inputs; его завершение пока НЕ принято.
 Главный fresh craft criterion OPEN; flipping paused, trade alerts0.
 Подробности/воспроизведение: PUBLIC_SOURCE_YIELD_REPORT.md.
+
+
+## 55. Нативные входы, scoped craft search и завершённый час22.11
+
+Час из раздела54 завершён:3600.048s watch/44.401s seed/259RPC,0fresh/0errors/
+0disappearances, summary19 SENT. GetSaved n256 p50/p90/p95=189.90/266.93/300.67ms;
+peak actual interpreter78.586MiB, CPU0.642% одного ядра в3634.450s health-window.
+Это не craft latency/глобальный охват/24–72h SLA.
+
+Native catalog подтвердил crafted-модели у Desk Calendar/Jingle Bells. Отбор
+заменён на per-instance положительный craft_chance_permille +ordinary/unburned/
+raw owner match; NULL=UNKNOWN, cooldown не выдуман. Код больше не ограничивает
+подтверждение переходов двумя коллекциями.756tests/Ruff/pip/independent review PASS.
+Quota-only global search не дал доказанного бесплатного полнотекста — запрет
+сохранён. Scoped messages.search в проверенных публичных чатах получил реальные
+positive controls. Новый gift-focused community источник — сторонний публичный
+чат, не канал Telegram. Craft-related сообщения дали2 потенциальных входа у1
+нового владельца,600.011s watch/26RPC/0fresh; latest history другого автора дала3
+входа,30.030s watch/10RPC/0fresh. С main199 и друг с другом ID не пересекаются.
+
+Новый ограниченный час действительно запущен на active gift-chat cohort:
+первый heartbeat1profile/3inputs/0errors. Completion пока не принят. Main goalOPEN,
+FREE new owners0 (contact notchecked), listingUNKNOWN, торговых alerts0.
+Полные доказательства/воспроизведение: NATIVE_INPUT_REPORT.md. Сессия/main/bot/
+3topics сохраняются, no purchase/offer/owner DM; flipping остаётся paused.

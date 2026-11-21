@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import time
+from datetime import datetime
 
 from dotenv import dotenv_values
 from telethon import errors, functions, types
@@ -17,12 +18,14 @@ from craft_hunter.instance import InstanceLock
 from craft_hunter.main import client_for
 from craft_hunter.models import as_dict, entity_username
 from craft_hunter.owner_policy import observer_is_current, read_observer
-from craft_hunter.profile_hunt import COLLECTIONS, ProfileHunt
+from craft_hunter.profile_hunt import ProfileHunt, native_craft_input
 from craft_hunter.public_scout import SCOUT_APP_ID
 from craft_hunter.storage import Store
 from craft_hunter.transition_hunt import _fresh_path, _write_json
 from craft_hunter.transport import FLOOD_WAIT_ERRORS, BudgetExhausted, Reader
 from craft_hunter.vault import restrict_directory
+
+SOURCES = ("portals_gamers", "tonnel_chat", "tonnel_chat_ru", "PodarokDurovaChat")
 
 
 async def _source(reader, channel, result):
@@ -41,18 +44,25 @@ async def _source(reader, channel, result):
         or not chat.access_hash
     ):
         raise ValueError("Verified public supergroup required")
-    page = await reader.call(
-        functions.messages.GetHistoryRequest(
-            types.InputPeerChannel(chat.id, chat.access_hash),
+    peer = types.InputPeerChannel(chat.id, chat.access_hash)
+    if result["intent_query"]:
+        result["source_min_date"] = int(time.time()) - 86400
+        request = functions.messages.SearchRequest(
+            peer,
+            result["intent_query"],
+            types.InputMessagesFilterEmpty(),
+            result["source_min_date"],
             0,
-            None,
             0,
-            50,
+            0,
+            20,
             0,
             0,
             0,
         )
-    )
+    else:
+        request = functions.messages.GetHistoryRequest(peer, 0, None, 0, 50, 0, 0, 0)
+    page = await reader.call(request)
     entities = {u.id: u for u in page.users if type(u) is types.User}
     peers, seen = [], set()
     for message in page.messages[:50]:
@@ -61,6 +71,12 @@ async def _source(reader, channel, result):
             or type(message.peer_id) is not types.PeerChannel
             or message.peer_id.channel_id != chat.id
             or type(message.from_id) is not types.PeerUser
+        ):
+            continue
+        if result["intent_query"] and (
+            not isinstance(message.date, datetime)
+            or message.date.tzinfo is None
+            or not result["source_min_date"] <= message.date.timestamp() <= time.time() + 5
         ):
             continue
         uid = message.from_id.user_id
@@ -83,7 +99,7 @@ async def _source(reader, channel, result):
         peers.append(types.InputPeerUser(uid, user.access_hash))
         if len(peers) == 24:
             break
-    result["history_messages"] = len(page.messages)
+    result["search_messages" if result["intent_query"] else "history_messages"] = len(page.messages)
     result["eligible_actual_authors"] = len(peers)
     return peers
 
@@ -109,7 +125,7 @@ async def _select(reader, peers, result):
             and type(s.gift.owner_id) is types.PeerUser
             and s.gift.owner_id.user_id == peer.user_id
         ]
-        ordinary = [g for g in owned if g.gift_id in COLLECTIONS and not g.crafted and not g.burned]
+        ordinary = [g for g in owned if native_craft_input(g)]
         result["profiles_sampled"].append(
             {
                 "returned_rows": len(gifts.gifts),
@@ -144,18 +160,28 @@ async def _watch(hunt, path, snapshot, result, *, seconds):
             await asyncio.sleep(2)
 
 
-async def run(config, *, channel, database, seconds=600):
+async def run(config, *, channel, database, seconds=600, intent=False, query=None):
     if not config.vault:
         raise ValueError("Existing protected session required")
     if type(seconds) is not int or not 30 <= seconds <= 3600:
         raise ValueError("Observation must be30–3600 seconds")
-    if channel not in ("portals_gamers", "tonnel_chat", "tonnel_chat_ru"):
+    if type(intent) is not bool:
+        raise ValueError("Explicit intent mode required")
+    if query is not None and (
+        not intent or not isinstance(query, str) or not query.strip() or len(query) > 80
+    ):
+        raise ValueError("Bounded query requires explicit public chat intent mode")
+    if channel not in SOURCES:
         raise ValueError("Supported public community source required")
     path = _fresh_path(config, database)
     restrict_directory(path.parent)
     result = {
         "source": "official_public_community_authors",
         "source_channel": channel,
+        "source_mode": "craft_related_search" if intent else "latest_history",
+        "intent_query": (query or ("craft" if channel == "tonnel_chat" else "крафт"))
+        if intent
+        else None,
         "started_at": time.time(),
         "profiles_sampled": [],
         "messages_sent": 0,
@@ -235,12 +261,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--channel",
-        choices=("portals_gamers", "tonnel_chat", "tonnel_chat_ru"),
+        choices=SOURCES,
         default="tonnel_chat",
     )
     parser.add_argument("--database", required=True)
     parser.add_argument("--env", default="data/secure-local/local.env")
     parser.add_argument("--seconds", type=int, default=600)
+    parser.add_argument("--intent", action="store_true")
+    parser.add_argument("--query", help="Bounded term for --intent in the selected public chat")
     args = parser.parse_args()
     logging.getLogger("telethon").setLevel(logging.CRITICAL)
     logging.getLogger("craft_hunter").setLevel(logging.CRITICAL)
@@ -251,6 +279,8 @@ def main():
                 channel=args.channel,
                 database=args.database,
                 seconds=args.seconds,
+                intent=args.intent,
+                query=args.query,
             )
         )
         print(json.dumps(result))

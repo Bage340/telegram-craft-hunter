@@ -1,3 +1,5 @@
+**Обновление22.11:** предыдущий час завершён (3600.048s watch/259RPC/0fresh/0errors); новый bounded active-source час запущен. Детали и ограничения: [NATIVE_INPUT_REPORT](NATIVE_INPUT_REPORT.md). Старые упоминания ongoing ниже — исторический снимок21.11.
+
 # Следующий этап крафт-охоты
 
 Текущий итог: [PUBLIC_SOURCE_YIELD_REPORT](PUBLIC_SOURCE_YIELD_REPORT.md),21.11.

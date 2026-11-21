@@ -50,8 +50,21 @@ def test_public_script_rejects_unbounded_duration_before_side_effects(
         )
 
 
-@pytest.mark.parametrize("has_input,seconds", [(False, 600), (True, 600), (True, 3600)])
-def test_public_source_script_preserves_main_and_source(tmp_path, monkeypatch, has_input, seconds):
+@pytest.mark.parametrize(
+    "has_input,seconds,intent,query,channel",
+    [
+        (False, 600, False, None, "tonnel_chat_ru"),
+        (True, 600, False, None, "tonnel_chat_ru"),
+        (True, 3600, False, None, "tonnel_chat_ru"),
+        (False, 600, True, None, "tonnel_chat_ru"),
+        (True, 600, True, None, "tonnel_chat_ru"),
+        (True, 600, True, "mask", "tonnel_chat_ru"),
+        (True, 600, True, None, "PodarokDurovaChat"),
+    ],
+)
+def test_public_source_script_preserves_main_and_source(
+    tmp_path, monkeypatch, has_input, seconds, intent, query, channel
+):
     from craft_hunter import transition_hunt
 
     script = Path(__file__).parents[1] / "scripts/public_profile_hunt.py"
@@ -80,7 +93,7 @@ def test_public_source_script_preserves_main_and_source(tmp_path, monkeypatch, h
             if type(request) is functions.users.GetUsersRequest:
                 return [types.User(1, is_self=True)]
             if type(request) is functions.contacts.ResolveUsernameRequest:
-                assert request.username == "tonnel_chat_ru"
+                assert request.username == channel
                 return SimpleNamespace(
                     peer=types.PeerChannel(10),
                     chats=[
@@ -89,14 +102,23 @@ def test_public_source_script_preserves_main_and_source(tmp_path, monkeypatch, h
                             "Source",
                             types.ChatPhotoEmpty(),
                             datetime.now(UTC),
-                            username="tonnel_chat_ru",
+                            username=channel,
                             access_hash=20,
                             megagroup=True,
                         )
                     ],
                 )
-            if type(request) is functions.messages.GetHistoryRequest:
-                assert request.limit == 50 and request.peer.channel_id == 10
+            if type(request) in (
+                functions.messages.GetHistoryRequest,
+                functions.messages.SearchRequest,
+            ):
+                if intent:
+                    assert type(request) is functions.messages.SearchRequest
+                    assert request.q == (query or "крафт") and request.min_date > 0
+                    assert not hasattr(request, "allow_paid_stars")
+                else:
+                    assert type(request) is functions.messages.GetHistoryRequest
+                assert request.limit == (20 if intent else 50) and request.peer.channel_id == 10
                 return SimpleNamespace(
                     messages=[
                         types.Message(
@@ -123,6 +145,7 @@ def test_public_source_script_preserves_main_and_source(tmp_path, monkeypatch, h
                     1,
                     1,
                     owner_id=types.PeerUser(2),
+                    craft_chance_permille=125,
                 )
                 gifts = [types.SavedStarGift(date=datetime.now(UTC), gift=gift)]
             return SimpleNamespace(gifts=gifts, count=len(gifts), next_offset=None)
@@ -146,17 +169,25 @@ def test_public_source_script_preserves_main_and_source(tmp_path, monkeypatch, h
     monkeypatch.setattr(module, "Reader", reader)
     monkeypatch.setattr(module.asyncio, "sleep", watch_deadline)
     result = asyncio.run(
-        module.run(config, channel="tonnel_chat_ru", database=str(path), seconds=seconds)
+        module.run(
+            config,
+            channel=channel,
+            database=str(path),
+            seconds=seconds,
+            intent=intent,
+            query=query,
+        )
     )
     assert result["status"] == ("deadline" if has_input else "no_ordinary_inputs")
-    assert result["source_channel"] == "tonnel_chat_ru"
+    assert result["source_channel"] == channel
     assert result["seconds_requested"] == seconds
+    assert result["source_mode"] == ("craft_related_search" if intent else "latest_history")
     assert result["selected_profiles"] == int(has_input) and result["explicit_rpc_count"] == 4
     assert client.disconnected and result["database_check"] == "ok"
     assert calls == [
         "GetUsersRequest",
         "ResolveUsernameRequest",
-        "GetHistoryRequest",
+        "SearchRequest" if intent else "GetHistoryRequest",
         "GetSavedStarGiftsRequest",
     ]
     with Store(config.database) as gates:
