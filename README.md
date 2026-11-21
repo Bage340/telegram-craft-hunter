@@ -1,9 +1,9 @@
 # Telegram Craft Hunter — исследовательский прототип
 
 **Приоритет21.11:** крафт-охота; активная разработка флиппинга приостановлена,
-модули сохранены. [Последний живой отчёт](docs/TRANSITION_HUNT_REPORT.md):
-30min native departure hunt, public-community seeds и batch profile trial;
-705 тестов. Предыдущий [global public discovery](docs/PUBLIC_DISCOVERY_REPORT.md) и
+модули сохранены. [Последний живой отчёт](docs/PUBLIC_SOURCE_YIELD_REPORT.md):
+два новых public-profile опыта Tonnel,6 целевых gifts у4 owners,0fresh;
+часовой опыт продолжается.726 тестов. Предыдущий [global public discovery](docs/PUBLIC_DISCOVERY_REPORT.md) и
 [FREE-human/MRKT этап](docs/CRAFT_PRIORITY_REPORT.md) сохранён отдельно.
 Свежих неизвестных крафтов и подходящих реальных владельцев пока0; MRKT UI цен не дал.
 

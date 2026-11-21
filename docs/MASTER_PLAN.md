@@ -1,6 +1,6 @@
 # Telegram Craft Hunter — МАСТЕР-ПЛАН v1.3
 
-**Текущий приоритет21.11: крафт-охота, только бесплатно контактируемые люди. Активная разработка флиппинга приостановлена, модули сохранены. Последнее продолжение — раздел53 и TRANSITION_HUNT_REPORT.md; прежние owner/MRKT/market результаты сохранены.**
+**Текущий приоритет21.11: крафт-охота, только бесплатно контактируемые люди. Активная разработка флиппинга приостановлена, модули сохранены. Последнее продолжение — раздел54 и PUBLIC_SOURCE_YIELD_REPORT.md; прежние owner/MRKT/market результаты сохранены.**
 
 **Дата фиксации:** 13.11.2026; **обновление v1.2:** 13.11.2026  
 **Назначение:** единый рабочий документ пользователя, ChatGPT и Codex; хранит стратегию, архитектуру, решения, ограничения, бэклог, результаты проверок и историю изменений.  
@@ -1461,3 +1461,23 @@ Wearer не равен owner; исчезновение/first crafted/burn не �
 Внешние Craft Alerts и GiftSniper проверены только как контроль: post/inferred
 time не стал craft_time, claims не стали ground truth. Глобальный event stream,
 fresh unknown craft, глобальный recall и1–5s latency по-прежнему не доказаны.
+
+## 54. Продуктивные публичные когорты и проверка альтернатив21.11
+
+Дополнительный native30min/92RPC дал1 unlisted ordinary episode,0fresh;
+сводка доставлена control message17. Прежние результаты сохранены в разделе53.
+Portals linked discussion не найден3RPC; broader sample actual6authors/9RPC
+дал0supported. Наблюдённая третья коллекция проверена:52 models/0crafted.
+Counter scope probe5RPC даёт listing-like totals, не индивидуальные craft IDs.
+
+Новое independent source через native Telegram — реальные авторы официальных
+Tonnel EN/RU chats. Две завершённые серии по600s watch/63RPC дали6 разных
+supported inputs у4 владельцев, не пересекающихся с main и ranked pilot.
+0craft/0errors; одна selected page в каждой серии неполна, global recallUNKNOWN.
+Метаданные/счётчики/публичный чат не приравниваются к global push или server time.
+Публикуемый scripts/public_profile_hunt.py сохраняет raw owner match/source,
+ограниченный seed/2profiles/direct confirmation и защищённую сессию.
+726 tests PASS; source provenance и отсутствие vault исправлены по TDD/review.
+Часовой3600s/300RPC опыт запущен с4 inputs; его завершение пока НЕ принято.
+Главный fresh craft criterion OPEN; flipping paused, trade alerts0.
+Подробности/воспроизведение: PUBLIC_SOURCE_YIELD_REPORT.md.

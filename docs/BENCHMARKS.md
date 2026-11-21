@@ -125,3 +125,14 @@ Batch21.11:600.009s/23RPC,20 profile pages/40 rows with repeats/2 different gift
 Без emoji:8 actual authors/11 profile gifts/11RPC/20.413s,0supported inputs,
 пустой долгий watch не начат. Owner-control8.603s/5RPC:direct owner не подтверждён,
 contact requirements не запрашивались, FREE0. Всё read-only.
+
+## Tonnel public profiles21.11
+
+EN644.502s total/600.047swatch, RU644.498/600.038s,63RPC each.
+GetSaved n60each EN p50/p90/p95=190.31/270.57/320.58ms;
+RU149.79/265.46/305.78ms. Это RPCprocessing, не craft latency.
+По38 completion→next-dispatch intervals двух чередующихся profiles:
+EN30.300–30.640s, RU30.263–30.695s. Crafted events0, craft percentilesUNKNOWN.
+Baseline pages переиспользованы и входят в engine counters без дополнительных
+RPC; не складывать их с source page totals. PUBLIC_SOURCE_YIELD_REPORT.md.
+Часовой процесс пока ongoing; CPU/RAM результаты не выдаются за завершённые.

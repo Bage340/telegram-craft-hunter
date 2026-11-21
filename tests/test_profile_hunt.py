@@ -15,6 +15,36 @@ def test_profile_batch_module_exists():
     assert importlib.util.find_spec("craft_hunter.profile_hunt") is not None
 
 
+def test_transition_evidence_preserves_actual_public_source_channel(tmp_path):
+    from craft_hunter.profile_hunt import ProfileHunt
+
+    async def scenario(store):
+        reader = FakeReader()
+        reader.rows = [raw(1)]
+        hunt = ProfileHunt(
+            store, reader, [types.InputPeerUser(2, 22)], source_channel="tonnel_chat"
+        )
+        await hunt.cycle(now=0, wall=1000)
+        reader.rows = [raw(1, crafted=True)]
+        reader.direct["Example-1"] = raw(1, crafted=True)
+        await hunt.cycle(now=30, wall=1030)
+        (event,) = store.events()
+        proof = store.get_state("transition_evidence:" + event["event_key"])
+        assert proof["profile_owner_provenance"]["channel_username"] == "tonnel_chat"
+        assert event["craft_time"] is None and event["delivery"] == "disabled"
+
+    with Store(tmp_path / "db") as store:
+        asyncio.run(scenario(store))
+
+
+@pytest.mark.parametrize("source", [None, "", "@tonnel_chat", "https://t.me/tonnel_chat", 123])
+def test_profile_source_channel_rejects_non_username_values(tmp_path, source):
+    from craft_hunter.profile_hunt import ProfileHunt
+
+    with Store(tmp_path / "db") as store, pytest.raises(ValueError):
+        ProfileHunt(store, FakeReader(), [types.InputPeerUser(2, 22)], source_channel=source)
+
+
 def test_summary_separates_supported_inputs_from_ordinary_other_collections(tmp_path):
     async def scenario(store):
         reader = FakeReader()

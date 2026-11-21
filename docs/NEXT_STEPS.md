@@ -1,6 +1,6 @@
 # Следующий этап крафт-охоты
 
-Текущий итог: [TRANSITION_HUNT_REPORT](TRANSITION_HUNT_REPORT.md),21.11.
+Текущий итог: [PUBLIC_SOURCE_YIELD_REPORT](PUBLIC_SOURCE_YIELD_REPORT.md),21.11.
 Активная разработка флиппинга приостановлена, все модули сохранены.
 
 Проверенная новая поверхность — настоящие авторы доступной истории официального
@@ -40,3 +40,10 @@ Global hashtag posts/stories доступен, но три bounded серии д
 отдаче активных gift stories/публичных seeds и внешнему контролю real transition,
 без платного крафта нашего аккаунта. Blind numeric scan не запускать.
 
+
+Public source продолжение21.11: EN/RU Tonnel дали6 supported gifts/4 новых к main
+и сохранённому ranked pilot владельцев. Два10min watch0fresh/0errors; часовой
+опыт запущен, actual summary ещё нужен. Измерить его outcome/CPU/RAM/requests.
+Не объявлять новый глобальный поток. При будущих profile disappearances наиболее
+полезен bounded direct fallback: own before + два same-ID crafted/unburned after,
+без признания burn/disappearance успехом. Пока это не реализовано/не испытано.

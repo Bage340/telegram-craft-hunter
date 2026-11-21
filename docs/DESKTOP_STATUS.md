@@ -1,3 +1,24 @@
+# Следующее продолжение21.11: public source yield
+
+[Актуальный отчёт](PUBLIC_SOURCE_YIELD_REPORT.md): завершены EN/RU Tonnel по600s,
+6 разных supported gifts/4 новых к main/ranked pilot владельца,0fresh/0errors.
+Ещё один native30min/92RPC также0fresh. Реально проверены discussion metadata,
+attribute counters и support третьей наблюдённой коллекции; global push не найден.
+
+Публикуемый scripts/public_profile_hunt.py: protected-session-only, source whitelist,
+новая experiment DB,<=24real authors/2profiles/50gifts/30s. Default600s/95RPC,
+max3600s/300RPC, stop при0inputs/FloodWait. Onehour worker действительно started с4
+inputs и private health; завершение/coverage/fresh success пока не приняты.
+
+726 tests PASS в dev/clean export, Ruff/pip PASS; независимый review82tests PASS.
+52 installed module hashes совпали, wheel private entries0. Wheel SHA-256:
+6345fba1c800c5a4e5838b4ede2387535f97fc331a2ddba5c2c8de133287da53.
+Bot command listener listening, старый wheel сохранён для rollback.
+Публикация этого продолжения — branch codex/public-source-yield; итоговые
+commit/CI/merge проверяются в private GitHub. Старые поставки ниже — история.
+
+---
+
 # Состояние поставки —21.11.2026
 
 Последние реальные результаты: [TRANSITION_HUNT_REPORT](TRANSITION_HUNT_REPORT.md).

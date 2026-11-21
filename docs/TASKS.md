@@ -9,7 +9,13 @@
 - [x] Batch-проверка public profiles и ранний выход при0supported inputs,23 targeted tests; полный набор705 PASS.
 - [ ] Подтверждённый переход неизвестного пользователя: цель остаётся открытой.
 
-Последние живые результаты: [TRANSITION_HUNT_REPORT](TRANSITION_HUNT_REPORT.md).
+- [x] Второй native30min/92RPC завершён,1 admission/0fresh; control summary доставлен.
+- [x] Tonnel public EN/RU по600s/63RPC:6 разных target gifts/4 новых к локальным
+  наборам owners,0fresh; reproducible CLI, source/vault/duration preflight.
+- [x] Counter/linked-discussion/third-collection гипотезы реально проверены.
+- [ ] Часовой профильный опыт3600s/300RPC — запущен; ждать actual summary.
+
+Последние живые результаты: [PUBLIC_SOURCE_YIELD_REPORT](PUBLIC_SOURCE_YIELD_REPORT.md).
 
 - [x] Восемь owner-статусов; только HUMAN_CONTACTABLE_FREE проходит дальше.
 - [x] Account/owner/price/TTL повторно проверяются перед native HTTP dispatch.
