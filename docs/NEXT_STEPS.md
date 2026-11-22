@@ -1,7 +1,10 @@
-**Следующий приоритет22.11:** принять реальные summary текущего часа и serial
-rolling/native очереди. Затем bounded live pilot documented passive public Updates
-через getChannelDifference без join. Это публичная активность, не чужие приватные
-крафты. [Методика и статусы](ACTIVITY_EXPERIMENT_REPORT.md).
+**Следующий приоритет22.11 вечером:** непрерывность собственной ordinary-before
+когорты и отбор craft-active
+публичных авторов по реальной продуктивности inputs/RPC. Native public Updates
+без join уже получены; это публичная активность, не чужие приватные крафты.
+Не использовать некалиброванные message ages как latency и не повторять часы
+одних IDs под видом глобального охвата. [Доказательства](PUBLIC_UPDATES_REPORT.md).
+ID-checkpoint live принят:125.013s/16RPC/47posts/7profiles/4inputs/0fresh.
 
 **Обновление22.11:** предыдущий час завершён (3600.048s watch/259RPC/0fresh/0errors); новый bounded active-source час запущен. Детали и ограничения: [NATIVE_INPUT_REPORT](NATIVE_INPUT_REPORT.md). Старые упоминания ongoing ниже — исторический снимок21.11.
 

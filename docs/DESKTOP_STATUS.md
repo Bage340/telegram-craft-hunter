@@ -1,3 +1,17 @@
+# Продолжение22.11 вечером: native public Updates
+
+[Текущий отчёт](PUBLIC_UPDATES_REPORT.md): rolling/native серии завершены,
+public non-member getChannelDifference реально работает. TooLong и clock-based
+admission исследованы/исправлены,835pytest/Ruff/pip PASS/independent review GO.
+600s gap-aware run завершён37RPC/50accepted posts/12profiles/3inputs/0fresh;
+120s native ID-boundary run завершён125.013s/16RPC/47posts/7profiles/4inputs/0fresh.
+Tradealerts/finance/DM0. Граница времени сообщений не выдаётся за craft latency.
+Main199/bot3topics quick_check=ok. После перезапуска HOME-PC обработчик снова
+listening на штатные12h. Installed wheel сохранён; новые research CLI выполняются
+из1_working. Старый hour — interrupted, не полный час. Глобальный fresh goal OPEN.
+
+---
+
 # Продолжение22.11: обновляемые когорты и serial trials
 
 [Текущий отчёт](ACTIVITY_EXPERIMENT_REPORT.md):773pytest dev/clean export PASS,

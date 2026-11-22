@@ -19,16 +19,21 @@
   crafted-модели Calendar/Bells подтверждены,756 tests/independent review.
 - [x] Ограниченный public-chat text search, положительные контроли и новые
   кандидаты2+3 у разных владельцев;600s/30s watch без переходов.
-- [ ] Новый bounded час active-hour-20261122: heartbeat с3 inputs принят,
-  actual completion/новый craft ещё нужны.
+- [x] active-hour-20261122 честно классифицирован interrupted:3370.672s checkpoint/
+  118RPC/0fresh, final summary нет; старые файлы сохранены.
 
 - [x] Rolling-public-activity код/17targeted tests/independent review; source/dedup/
   caps/partial counters/timeout и launch uncertainty проверены офлайн.
-- [ ] Rolling600s и Calendar/Bells600s: coordinator waiting, live ещё не принят.
-- [ ] Native passive public Updates через getChannelDifference — bounded pilot
-  по документированному non-member механизму, без глобальных craft-обещаний.
+- [x] Rolling603.436s/48RPC/16авторов/2positive inputs/0fresh; Calendar/Bells
+  600.003s/21RPC/0departures/0fresh, обе серии без ошибок и приняты по summary.
+- [x] Native public non-member Updates реально приняты; TooLong воспроизведён,
+  gap-aware600s завершён604.877s/37RPC/50posts/12profiles/3inputs/0fresh.
+- [x] Ошибка clock-based admission воспроизведена и заменена immutable native
+  message-ID boundary;62targeted tests/independent review GO,835full tests PASS.
+- [x] Live120s ID-checkpoint версия:125.013s/16RPC/47posts/7profiles/4positive
+  inputs/0fresh/0errors; historical2 отделены. Message ages не delivery latency.
 
-Последнее продолжение: [ACTIVITY_EXPERIMENT_REPORT](ACTIVITY_EXPERIMENT_REPORT.md).
+Последнее продолжение: [PUBLIC_UPDATES_REPORT](PUBLIC_UPDATES_REPORT.md).
 
 - [x] Восемь owner-статусов; только HUMAN_CONTACTABLE_FREE проходит дальше.
 - [x] Account/owner/price/TTL повторно проверяются перед native HTTP dispatch.

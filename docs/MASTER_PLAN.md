@@ -1523,3 +1523,26 @@ review и mock PowerShell fault tests приняты. Главная fresh craft
 Официальная документация подтверждает getChannelDifference passive public Updates
 без join: следующий приоритет — bounded live public-stream pilot. Это не глобальная
 подписка на приватные крафты. Подробности: ACTIVITY_EXPERIMENT_REPORT.md.
+
+## 57. Реальные public Updates и протокольные ограничения22.11
+
+После перезапуска HOME-PC active-hour классифицирован как interrupted: последний
+checkpoint3370.672s/118RPC/0fresh, final summary отсутствует; основная БД199снимков
+и bot3topics сохранены. Ранее не начатые trials выполнены последовательно:
+rolling603.436s/48RPC/186новых сообщений/16авторов/2positive inputs/0fresh/0errors;
+Calendar/Bells600.003s/21RPC/0departures/0fresh/0errors.
+
+Нативный public non-member getChannelDifference реально принят Telegram.
+Диагностический live воспроизвёл TooLong/final/timeout30; добавлен явный gap+
+native same-peer pts resync, без обработки неполного payload/снятия бюджета.
+Страница100 остаётся в официальном диапазоне, source coverage не выдумывается.
+Raw handler может включать внутреннее восстановление Telethon, не socket-only.
+
+Обнаружены отрицательные uncalibrated message ages; сравнение server Message.date
+с host now не подходит для строгой приёмки активности/задержек. Следующая правка
+опирается на неизменяемый native message-ID checkpoint, а не на догадку о часах.
+Эта версия принята live:125.013s/16RPC/47posts (first Raw46)/7profiles/4inputs/
+0fresh/0errors; historical2 отдельно.835tests/62targeted/independent review GO.
+Крафт по-прежнему требует собственного ordinary-before и независимого direct after.
+Глобальный поток/recall/1–5s и главный fresh unknown craft критерий НЕ приняты.
+Текущая доказательная сводка: PUBLIC_UPDATES_REPORT.md; flipping paused.

@@ -23,6 +23,7 @@ READS = (
     functions.channels.GetFullChannelRequest,
     functions.channels.CheckSearchPostsFloodRequest,
     functions.messages.SearchRequest,
+    functions.updates.GetChannelDifferenceRequest,
 )
 FLOOD_WAIT_ERRORS = (errors.FloodWaitError, errors.FloodPremiumWaitError)
 
@@ -109,6 +110,29 @@ def _safe_scoped_search(request):
 def safe_read_request(request):
     if type(request) not in READS:
         raise ValueError("Only explicitly allowlisted read-only methods are permitted")
+    if type(request) is functions.updates.GetChannelDifferenceRequest:
+        channel = request.channel
+        if (
+            type(channel) is not types.InputChannel
+            or type(channel.channel_id) is not int
+            or not 0 < channel.channel_id < 2**63
+            or type(channel.access_hash) is not int
+            or not -(2**63) <= channel.access_hash < 2**63
+            or not channel.access_hash
+            or type(request.filter) is not types.ChannelMessagesFilterEmpty
+            or type(request.pts) is not int
+            or not 0 < request.pts < 2**31
+            or type(request.limit) is not int
+            or request.limit not in (10, 100)
+            or request.force is not None
+        ):
+            raise ValueError("Only bounded native public channel differences permitted")
+        return functions.updates.GetChannelDifferenceRequest(
+            types.InputChannel(channel.channel_id, channel.access_hash),
+            types.ChannelMessagesFilterEmpty(),
+            request.pts,
+            request.limit,
+        )
     if type(request) is functions.messages.SearchRequest:
         return _safe_scoped_search(request)
     if type(request) is functions.channels.CheckSearchPostsFloodRequest:
