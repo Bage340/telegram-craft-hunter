@@ -1571,3 +1571,32 @@ Main199/bot3ready topics и защищённая сессия сохранены
 craft критерий не выполнен, global recall и craft latency неизвестны. Следующий
 кандидат — targeted direct verification при исчезновении положительного input,
 без объявления disappearance/burn успешным craft. Отчёт: CONTINUITY_REPORT.md.
+
+## 59. Проверка исчезнувшего положительного входа,23.11
+
+Предыдущий длинный опыт второй когорты завершён:6serial runs/3569.236s controller,
+3496.130s суммарно watch/367RPC/233profile reads/58restored каждый запуск,
+0fresh/0gaps/0disappearances/0errors. Final control33 SENT. Это ограниченные
+интервалы, не global recall и не непрерывный час.
+
+Добавлен optional --probe-missing, только continuous:до2initial probes за цикл
+обоих профилей/8distinct inputs за run; crafted/unburned ответ требует второго
+independent native read. Все<=16добавочных RPC входят в прежний180budget,
+Reader/ClockGuard/FloodWait/locks не ослаблены. Ordinary/burned/mismatch/error
+не дают success. Proof честно отличает direct-after от profile-after, первый
+рестартный переход имеет RESTART_GAP_UNKNOWN.883tests/Ruff/pip/reviewer116PASS GO.
+600s реальный опыт завершён:600.038s watch/62RPC/39profile reads/0fresh/0errors;
+4исчезновения не были positive inputs, поэтому direct probes0. Отдельный явно
+injected-trigger контроль сделал5RPC/2actual direct ordinary/events0, не craft.
+Installed wheel не меняется, естественный positive-case ещё не наблюдён.
+
+Дополнительный pexepo/gifttracking исходник изучен на commit22e29cb:availability_issued
+anchor+новый числовой хвост, не источник crafts с reusedID. Код не копировался.
+Свежих неизвестных crafts по-прежнему0; listing/FREE/value в этом этапе не приняты.
+Подробности и ограничения: MISSING_INPUT_REPORT.md. Flipping paused.
+
+Другой verified public source tonnel_chat дал24actual authors/28RPC/55.487s;
+выбраны2других profiles/22positive inputs/74owned observations. Они отличаются
+от двухRUкогорт. Readiness audit3RPC:22can_craft_at UNKNOWN, не разрешение крафта.
+Для этойENкогорты запущен bounded long-watch<=1h/600RPC23.11 в12:54:29,
+missing-input option включена, SHA256/gates/locks сохранены. Пока ongoing.

@@ -246,7 +246,14 @@ def test_initial_checkpoint_never_guessed_from_missing_or_non_native_rows(script
 
 
 @pytest.mark.parametrize(
-    "options", [{"resume": True}, {"continuous": 1}, {"resume": 1, "continuous": True}]
+    "options",
+    [
+        {"resume": True},
+        {"continuous": 1},
+        {"resume": 1, "continuous": True},
+        {"probe_missing": True},
+        {"probe_missing": 1, "continuous": True},
+    ],
 )
 def test_continuity_options_rejected_before_paths(script, monkeypatch, options):
     monkeypatch.setattr(script, "_fresh_path", lambda *a: pytest.fail("No path mutation"))
@@ -388,3 +395,51 @@ def test_clock_changed_runner_never_exports_fresh_claim(script, monkeypatch, tmp
     )
     assert result["status"] == "clock_changed" and result["verified_fresh_intervals"] == 0
     assert result["untrusted_fresh_intervals"] == 1 and result["freshness_valid"] is False
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_resume_pipeline_wires_optional_missing_probe(script, monkeypatch, tmp_path, enabled):
+    from collections import deque
+
+    from test_profile_hunt import FakeReader, hunt_for, raw
+
+    from craft_hunter.storage import Store
+
+    async def scenario(store):
+        reader = FakeReader()
+        reader.rows = [raw(1)]
+        hunt = hunt_for(store, reader)
+        await hunt.cycle(now=0, wall=1000)
+        reader.requests.clear()
+        reader.rows = []
+        reader.direct["Example-1"] = raw(1, crafted=True)
+        hunt.last_read = {}
+        clock = [0.0]
+        monkeypatch.setattr(script.time, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(script.time, "time", lambda: 1030 + clock[0])
+
+        async def sleep(seconds):
+            clock[0] += seconds
+
+        monkeypatch.setattr(script.asyncio, "sleep", sleep)
+        monkeypatch.setattr(
+            script, "checkpoint_load", lambda *a, **k: (hunt, {"restored_observations": 1})
+        )
+        monkeypatch.setattr(script, "checkpoint_save", lambda *a, **k: None)
+        result = {"probe_missing": enabled, "profiles_sampled": 0, "failures": {}}
+        await script._continuous_profiles(
+            reader,
+            store,
+            SimpleNamespace(authors=deque()),
+            result,
+            stop_at=1,
+            channel="PodarokDurovaChat",
+            observer=1,
+            resume=True,
+        )
+        assert result["active_cohort"]["counts"].get("missing_probe_attempts", 0) == int(enabled)
+        assert len(reader.requests) == (3 if enabled else 1)
+        assert result["verified_fresh_intervals"] == int(enabled)
+
+    with Store(tmp_path / "db") as store:
+        asyncio.run(scenario(store))
