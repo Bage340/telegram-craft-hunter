@@ -1,0 +1,237 @@
+"""Durable completed-sale evidence and conservative native-currency comparisons."""
+
+import hashlib
+import json
+import math
+import sqlite3
+from dataclasses import dataclass
+from decimal import Decimal
+from statistics import median
+
+from .markets import Quote
+
+DAY = 86400
+TRAITS = ("model", "backdrop", "symbol")
+
+
+@dataclass(frozen=True)
+class SaleWindow:
+    days: int
+    coverage: str
+    observed: int
+    count: int | None = None
+    mean: Decimal | None = None
+    median: Decimal | None = None
+    conservative_exit: Decimal | None = None
+    exact: int = 0
+    relaxed: int = 0
+    confidence: str = "LOW_SAMPLE"
+    flags: tuple[str, ...] = ()
+
+
+def _encode_sale(quote):
+    if (
+        quote.side != "trade"
+        or quote.status != "completed"
+        or not quote.native_id
+        or quote.source_at is None
+        or not math.isfinite(quote.source_at)
+        or not math.isfinite(quote.observed_at)
+        or not quote.price.is_finite()
+        or quote.price <= 0
+        or not quote.currency
+    ):
+        raise ValueError("Invalid completed sale")
+    source_at = quote.source_stamp or format(quote.source_at, ".6f")
+    identity = (
+        quote.event_id
+        or hashlib.sha256(
+            json.dumps(
+                [quote.native_id, source_at, str(quote.price.normalize()), quote.currency]
+            ).encode()
+        ).hexdigest()
+    )
+    quality = "NATIVE_ID" if quote.event_id else "COMPOSITE"
+    attributes = json.dumps(dict(quote.attributes), ensure_ascii=False, sort_keys=True)
+    return (
+        quote.market,
+        identity,
+        quality,
+        quote.collection_id,
+        quote.currency,
+        quote.native_id,
+        quote.source_at,
+        quote.observed_at,
+        str(quote.price),
+        attributes,
+        quote.unit_price_verified,
+    )
+
+
+class SaleStore:
+    def __init__(self, path):
+        self.db = sqlite3.connect(path, timeout=15)
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS completed_sales(
+                market TEXT NOT NULL, event_id TEXT NOT NULL, identity_quality TEXT NOT NULL,
+                collection TEXT NOT NULL, currency TEXT NOT NULL, gift TEXT NOT NULL,
+                source_at REAL NOT NULL, received_at REAL NOT NULL,
+                amount TEXT NOT NULL, traits TEXT NOT NULL, unit_verified INTEGER NOT NULL,
+                PRIMARY KEY(market,event_id));
+            CREATE INDEX IF NOT EXISTS completed_sales_window
+                ON completed_sales(market,collection,currency,source_at);
+            CREATE TABLE IF NOT EXISTS sales_checkpoints(
+                market TEXT NOT NULL, scope TEXT NOT NULL, cursor TEXT,
+                PRIMARY KEY(market,scope));
+            CREATE TABLE IF NOT EXISTS sales_access_gate(
+                market TEXT PRIMARY KEY, reason TEXT NOT NULL, retry_at REAL);
+            CREATE TABLE IF NOT EXISTS sales_replay_generation(
+                market TEXT NOT NULL, scope TEXT NOT NULL, oldest REAL NOT NULL,
+                PRIMARY KEY(market,scope));
+            CREATE TABLE IF NOT EXISTS sales_coverage(
+                market TEXT NOT NULL, scope TEXT NOT NULL, oldest REAL NOT NULL,
+                newest REAL NOT NULL, PRIMARY KEY(market,scope));
+        """)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.db.close()
+
+    def access_gate(self, market, now):
+        row = self.db.execute(
+            "SELECT reason,retry_at FROM sales_access_gate WHERE market=?", (market,)
+        ).fetchone()
+        return row[0] if row and (row[1] is None or row[1] > now) else ""
+
+    def block_access(self, market, reason, retry_at=None):
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO sales_access_gate VALUES(?,?,?)",
+                (market, reason, retry_at),
+            )
+
+    def cursor(self, market, scope):
+        row = self.db.execute(
+            "SELECT cursor FROM sales_checkpoints WHERE market=? AND scope=?", (market, scope)
+        ).fetchone()
+        return row[0] if row else None
+
+    def replay_oldest(self, market, scope):
+        row = self.db.execute(
+            "SELECT oldest FROM sales_replay_generation WHERE market=? AND scope=?",
+            (market, scope),
+        ).fetchone()
+        return row[0] if row else None
+
+    def record(self, market, scope, quotes, *, cursor, oldest=None):
+        rows = [_encode_sale(quote) for quote in quotes]
+        if any(row[0] != market or (scope != "*" and row[3] != scope) for row in rows):
+            raise ValueError("Page scope mismatch")
+        with self.db:
+            before = self.db.total_changes
+            self.db.executemany(
+                "INSERT INTO completed_sales VALUES(?,?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(market,event_id) DO NOTHING",
+                rows,
+            )
+            added = self.db.total_changes - before
+            if oldest is not None:
+                self.db.execute(
+                    "INSERT INTO sales_replay_generation VALUES(?,?,?) "
+                    "ON CONFLICT(market,scope) DO UPDATE SET oldest=min(oldest,excluded.oldest)",
+                    (market, scope, oldest),
+                )
+            if cursor:
+                self.db.execute(
+                    "INSERT INTO sales_checkpoints VALUES(?,?,?) "
+                    "ON CONFLICT(market,scope) DO UPDATE SET cursor=excluded.cursor",
+                    (market, scope, cursor),
+                )
+        return added
+
+    def cover(self, market, scope, oldest, newest):
+        if not (math.isfinite(oldest) and math.isfinite(newest) and oldest <= newest):
+            raise ValueError("Invalid coverage interval")
+        with self.db:
+            self.db.execute(
+                """
+                INSERT INTO sales_coverage VALUES(?,?,?,?)
+                ON CONFLICT(market,scope) DO UPDATE SET
+                  oldest=CASE WHEN excluded.oldest <= newest AND excluded.newest >= oldest
+                    THEN min(oldest,excluded.oldest) ELSE excluded.oldest END,
+                  newest=max(newest,excluded.newest)
+                WHERE excluded.newest >= oldest
+                """,
+                (market, scope, oldest, newest),
+            )
+
+    def gap(self, market, scope):
+        with self.db:
+            self.db.execute(
+                "DELETE FROM sales_coverage WHERE market=? AND scope=?", (market, scope)
+            )
+            self.db.execute(
+                "DELETE FROM sales_checkpoints WHERE market=? AND scope=?", (market, scope)
+            )
+            self.db.execute(
+                "DELETE FROM sales_replay_generation WHERE market=? AND scope=?", (market, scope)
+            )
+
+    def coverage(self, market, scope):
+        return self.db.execute(
+            "SELECT oldest,newest FROM sales_coverage WHERE market=? AND scope=?",
+            (market, scope),
+        ).fetchone()
+
+    def windows(self, quote: Quote, *, now: float, max_lag=300):
+        coverage = self.coverage(quote.market, quote.collection_id)
+        if coverage is None:
+            coverage = self.coverage(quote.market, "*")
+        wanted = dict(quote.attributes)
+        history = self.db.execute(
+            "SELECT source_at,amount,traits,identity_quality FROM completed_sales "
+            "WHERE market=? AND collection=? AND currency=? AND source_at BETWEEN ? AND ? "
+            "AND unit_verified=1",
+            (quote.market, quote.collection_id, quote.currency, now - 30 * DAY, now),
+        )
+        comparisons = []
+        for source_at, amount, encoded, quality in history:
+            other = json.loads(encoded)
+            if not all(wanted.get(k) and wanted[k] == other.get(k) for k in TRAITS[:2]):
+                continue
+            exact = bool(wanted.get("symbol") and wanted["symbol"] == other.get("symbol"))
+            comparisons.append((source_at, Decimal(amount), exact, quality))
+        return tuple(_window(days, now, max_lag, coverage, comparisons) for days in (7, 14, 30))
+
+
+def _window(days, now, max_lag, evidence, comparisons):
+    start = now - days * DAY
+    rows = [row for row in comparisons if row[0] >= start]
+    exact = [row for row in rows if row[2]]
+    sample = exact if len(exact) >= 3 else rows
+    observed = len(sample)
+    coverage = evidence and evidence[0] <= start and 0 <= now - evidence[1] <= max_lag
+    if not coverage:
+        return SaleWindow(days, "PARTIAL" if rows or evidence else "NO_DATA", observed)
+    prices = sorted(row[1] for row in sample)
+    middle = median(prices) if prices else None
+    flags = []
+    if any(row[3] == "COMPOSITE" for row in sample):
+        flags.append("COMPOSITE_DEDUP")
+    if middle is not None and any(p > middle * 3 or p * 3 < middle for p in prices):
+        flags.append("PRICE_OUTLIER")
+    return SaleWindow(
+        days,
+        "COVERED_REPLAY",
+        observed,
+        observed,
+        sum(prices) / observed if prices else None,
+        middle,
+        prices[(observed - 1) // 4] if observed >= 3 else None,
+        len(exact),
+        len(rows) - len(exact),
+        "MATCHED_TRAITS" if len(exact) >= 3 and not flags else "LIMITED",
+        tuple(flags),
+    )

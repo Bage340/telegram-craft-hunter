@@ -9,13 +9,13 @@ import urllib.parse
 import urllib.request
 from contextlib import nullcontext
 from dataclasses import asdict
-from pathlib import Path
 
 from dotenv import dotenv_values
 
 from .bot_api import NoRedirect
 from .market_credentials import load_key
 from .markets import HttpResponse, MarketCache, PortalsAdapter, PublicPortalsAdapter
+from .paths import project_root
 from .vault import restrict_directory
 
 
@@ -48,6 +48,7 @@ def validate_read_url(url):
     if (
         suffix not in fixed
         and not (prefix == "/api/" and suffix == "collections")
+        and not (prefix == "/partners/" and suffix == "users/wallets/")
         and not (
             re.fullmatch(r"collection-offers/" + uuid + r"/(?:all|top)", suffix)
             or re.fullmatch(r"collections/" + uuid + r"/metrics", suffix)
@@ -58,10 +59,10 @@ def validate_read_url(url):
 
 
 def public_get(url, *, params, headers):
-    validate_read_url(url)
-    request = urllib.request.Request(
-        url + "?" + urllib.parse.urlencode(params), headers=headers, method="GET"
-    )
+    from .browser_market import _preflight
+
+    target, safe_headers = _preflight(url, params, headers)
+    request = urllib.request.Request(target, headers=safe_headers, method="GET")
     opener = urllib.request.build_opener(NoRedirect())
     try:
         with opener.open(request, timeout=15) as response:
@@ -88,7 +89,7 @@ def main():
     parser.add_argument("--public", action="store_true", help="Anonymous official web-app reads")
     args = parser.parse_args()
     settings = dotenv_values(args.env)
-    folder = Path("data/secure-market")
+    folder = project_root() / "data" / "secure-market"
     restrict_directory(folder)
     try:
         token = None
@@ -106,8 +107,13 @@ def main():
         else:
             raise ValueError("Unknown market transport")
         with context as get, MarketCache(folder / "quotes.sqlite3") as cache:
+            from .flipping_sources import PortalsPacedGet
+
+            paced = PortalsPacedGet(get, folder / "v15-portals-gate.sqlite3")
             adapter = (
-                PublicPortalsAdapter(get) if args.public else PortalsAdapter(get, partner_key=token)
+                PublicPortalsAdapter(paced)
+                if args.public
+                else PortalsAdapter(paced, partner_key=token)
             )
             start = time.monotonic()
             snapshot = cache.read(adapter, args.collection, args.side, now=time.time())

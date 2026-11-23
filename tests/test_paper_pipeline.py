@@ -82,7 +82,7 @@ def test_same_market_uses_all_leg_fees_reserve_and_explicit_demand():
     assert result.result.status == "ACCEPT" and result.result.tier == "T1"
     assert result.profit.profit == D("5.9")
     assert result.result.net_profit == D("5.4")
-    assert result.result.roi == D("5.4") / D("14.6")
+    assert result.result.roi == D("5.4") / D("10.1")
     assert result.market.total_fees == D("4.1")
     assert result.market.observed_at == NOW  # listed_at is not snapshot freshness.
 

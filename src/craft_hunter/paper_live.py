@@ -13,10 +13,12 @@ from pathlib import Path
 from dotenv import dotenv_values
 from telethon import errors
 
+from .flipping_sources import PortalsPacedGet
 from .market_binding import bind_ask, scope_matches
 from .market_credentials import load_key
 from .markets import FeeSchedule, MarketCache, MarketSnapshot, PortalsAdapter
 from .paper_pipeline import PaperCandidate, PaperStore
+from .paths import project_root
 from .transport import BudgetExhausted
 from .valuation import TierThreshold, ValuationPolicy
 
@@ -129,7 +131,7 @@ def main():
     args = parser.parse_args()
     from .browser_market import BrowserGet
 
-    folder = Path("data/secure-market")
+    folder = project_root() / "data" / "secure-market"
     try:
         settings = dotenv_values(args.env)
         token = load_key(
@@ -149,15 +151,17 @@ def main():
                 )
                 return response
 
-            adapter = PortalsAdapter(get, partner_key=token)
-            for index, side in enumerate(("config", "ask", "bid", "trade")):
-                if index:
-                    time.sleep(1.1)
+            paced = PortalsPacedGet(get, folder / "v15-portals-gate.sqlite3")
+            adapter = PortalsAdapter(paced, partner_key=token)
+            for side in ("config", "ask", "bid", "trade"):
+                if snapshots and next(reversed(snapshots.values())).status == "unavailable":
+                    break
                 snapshots[side] = cache.read(adapter, args.collection, side, now=time.time())
+                time.sleep(1.1)
         path = folder / "telegram-bindings.json"
         bindings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
         telegram_reads = 0
-        if args.verify_telegram_limit:
+        if args.verify_telegram_limit and "ask" in snapshots:
             from .gift_binding import refresh_bindings
 
             logging.getLogger("telethon").setLevel(logging.CRITICAL)

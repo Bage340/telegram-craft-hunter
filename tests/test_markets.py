@@ -260,7 +260,8 @@ def test_paper_profit_charges_every_leg_and_keeps_snapshot_conditional():
     result = paper_profit(quote(), quote("bid", price=D("20")), fees(), route(), now=NOW)
     # 10 buy + .1 buyer + .4 seller + 3.6 flat costs = 14.1
     assert result.profit == D("5.9")
-    assert result.roi == D("5.9") / D("14.1")
+    assert result.roi == D("5.9") / D("10.1")
+    assert result.buy_all_in == D("10.1") and result.sell_net == D("16")
     assert result.conditional and not result.reasons
 
 

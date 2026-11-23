@@ -191,6 +191,7 @@ def evaluate_candidate(
             acquisition_cost=c.ask.price,
             total_fees=c.bid.price - profit.profit - c.ask.price,
             risk_reserve=c.risk_reserve,
+            entry_fees=profit.buy_all_in - c.ask.price,
             confidence=c.demand.confidence,
             demand_score=c.demand.demand_score,
             recent_sales=c.demand.recent_sales,

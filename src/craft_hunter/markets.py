@@ -7,9 +7,12 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Literal, Protocol
 from uuid import UUID
+
+from .purchase import cashflow
 
 Side = Literal["ask", "bid", "trade", "config"]
 PORTALS_BASE = "https://portal-market.com/partners"
@@ -59,6 +62,14 @@ class Quote:
     native_id: str | None = None
     telegram_reference: str | int | None = None
     raw_attributes: str = "null"
+    event_id: str | None = None
+    source_stamp: str | None = None
+    unit_price_verified: bool = False
+    gift_number: int | None = None
+    gift_name: str | None = None
+    photo_url: str | None = None
+    exact_url: str | None = None
+    exact_url_source: str | None = None
 
 
 @dataclass(frozen=True)
@@ -70,6 +81,8 @@ class MarketSnapshot:
     stale: bool = False
     retry_at: float = 0
     fees: FeeSchedule = field(default_factory=FeeSchedule)
+
+    rows: int = 0
 
 
 @dataclass(frozen=True)
@@ -131,6 +144,26 @@ def _rows(value: object) -> list:
     return value
 
 
+def retry_time(headers, now):
+    metadata = {key.lower(): value for key, value in headers.items()}
+    retry_at = now + 30
+    for key in ("retry-after", "x-ratelimit-reset"):
+        value = metadata.get(key, "")
+        try:
+            delay = float(value)
+        except (TypeError, ValueError):
+            if key != "retry-after" or not value:
+                continue
+            try:
+                date = parsedate_to_datetime(value)
+                delay = date.timestamp() - now if date.tzinfo else 0
+            except (TypeError, ValueError, OverflowError):
+                continue
+        if math.isfinite(delay):
+            retry_at = max(retry_at, now + delay)
+    return retry_at
+
+
 class PortalsAdapter:
     market = "portals"
     base_url = PORTALS_BASE
@@ -139,10 +172,27 @@ class PortalsAdapter:
     def __init__(self, get: HttpGet, *, partner_key: str | None = None):
         self._get, self._key = get, partner_key
 
-    def fetch(self, collection_id: str, side: Side, *, now: float) -> MarketSnapshot:
+    def fetch(
+        self,
+        collection_id: str,
+        side: Side,
+        *,
+        now: float,
+        offset: int = 0,
+        period: str | None = None,
+        listing_id: str | None = None,
+    ) -> MarketSnapshot:
         if self.requires_key and not self._key:
             return MarketSnapshot(self.market, "unavailable", reason="auth_required")
         UUID(collection_id)
+        if type(offset) is not int or not 0 <= offset <= 700:
+            raise ValueError("Invalid page offset")
+        if period not in (None, "seven_days", "fourteen_days", "one_month"):
+            raise ValueError("Invalid sales period")
+        if listing_id is not None:
+            UUID(listing_id)
+            if side != "ask":
+                raise ValueError("Invalid detail side")
         if not math.isfinite(now):
             raise ValueError("Invalid observation time")
         paths = {
@@ -153,11 +203,15 @@ class PortalsAdapter:
         }
         params = {"collection_id": collection_id, "limit": "20"}
         if side == "ask":
-            params.update(status="listed", sort_by="price asc", offset="0")
+            params.update(status="listed", sort_by="price asc", offset=str(offset))
+            if listing_id is not None:
+                params.update(ids=listing_id, limit="1")
         elif side == "trade":
             # The live API accepts the filter alias 'buy', while returned completed
             # events are named 'purchase'. A requested period was not validated live.
-            params.update(action_types="buy", offset="0")
+            params.update(action_types="buy", offset=str(offset))
+            if period is not None:
+                params["period"] = period
         elif side == "config":
             params = {}
         elif side == "bid":
@@ -165,32 +219,28 @@ class PortalsAdapter:
         else:
             raise ValueError("Unsupported quote side")
         try:
-            response = self._get(
-                self.base_url + paths[side],
-                params=params,
-                headers={"Authorization": "partners " + self._key} if self.requires_key else {},
-            )
+            response = self.read(paths[side], params)
         except (OSError, TimeoutError):
             return MarketSnapshot(self.market, "unavailable", reason="network_error")
         if response.status != 200:
             reason = {429: "rate_limited", 403: "access_blocked", 401: "auth_rejected"}.get(
                 response.status, f"http_{response.status}"
             )
-            headers = {k.lower(): v for k, v in response.headers.items()}
-            retry_at = now + 30
-            if response.status == 429:
-                for name, relative in (("retry-after", True), ("x-ratelimit-reset", False)):
-                    try:
-                        value = float(headers.get(name, "0"))
-                        if math.isfinite(value):
-                            retry_at = max(retry_at, now + value if relative else value)
-                    except ValueError:
-                        continue  # Invalid header still leaves the conservative 30s gate.
+            retry_at = retry_time(response.headers, now) if response.status == 429 else now + 30
             return MarketSnapshot(self.market, "unavailable", reason=reason, retry_at=retry_at)
         try:
             return self._parse(response.payload, collection_id, side, now)
         except (ValueError, TypeError, KeyError, InvalidOperation, OverflowError):
             return MarketSnapshot(self.market, "unavailable", reason="schema_error")
+
+    def read(self, path, params):
+        return self._get(
+            self.base_url + path,
+            params=params,
+            headers={"Authorization": "partners " + self._key}
+            if self.requires_key and self._key
+            else {},
+        )
 
     def _parse(self, payload: object, collection: str, side: Side, now: float) -> MarketSnapshot:
         if side == "config":
@@ -259,6 +309,24 @@ class PortalsAdapter:
                 row.get({"ask": "listed_at", "bid": "updated_at", "trade": "created_at"}[side])
             )
             unlock = _timestamp(row.get("unlocks_at")) if side == "ask" else None
+            if side == "ask" and type(row.get("is_owned")) is bool:
+                owned = row["is_owned"]
+            raw_traits = nft.get("attributes")
+            traits = (
+                tuple(
+                    (item["type"], item["value"])
+                    for item in raw_traits
+                    if isinstance(item, dict)
+                    and item.get("type") in {"model", "backdrop", "symbol"}
+                    and isinstance(item.get("value"), str)
+                    and item["value"]
+                )
+                if isinstance(raw_traits, list) and side != "bid"
+                else ()
+            )
+            number = nft.get("external_collection_number")
+            if type(number) is not int or number < 1:
+                number = None
             quotes.append(
                 Quote(
                     self.market,
@@ -270,6 +338,8 @@ class PortalsAdapter:
                     source_at,
                     depth,
                     source=PORTALS_DOCS,
+                    status="completed" if side == "trade" else "active",
+                    attributes=traits,
                     self_owned=owned,
                     scope=scope,
                     expires_at=expiry,
@@ -277,6 +347,13 @@ class PortalsAdapter:
                     unknown_reasons=("identity_and_attributes_unverified", "complete_fees_unknown"),
                     native_id=nft["id"],
                     telegram_reference=nft.get("tg_id"),
+                    gift_number=number,
+                    gift_name=nft.get("name") if isinstance(nft.get("name"), str) else None,
+                    photo_url=nft.get("photo_url")
+                    if isinstance(nft.get("photo_url"), str)
+                    else None,
+                    source_stamp=row.get("created_at") if side == "trade" else None,
+                    unit_price_verified=side == "trade" and row.get("bundle") is False,
                     raw_attributes=json.dumps(
                         row["scope"]
                         if side == "bid" and isinstance(row["scope"], dict)
@@ -285,7 +362,9 @@ class PortalsAdapter:
                     ),
                 )
             )
-        return MarketSnapshot(self.market, "ok" if quotes else "empty", tuple(quotes))
+        return MarketSnapshot(
+            self.market, "ok" if quotes else "empty", tuple(quotes), rows=len(rows)
+        )
 
 
 class PublicPortalsAdapter(PortalsAdapter):
@@ -352,15 +431,17 @@ class MarketCache:
         if not math.isfinite(now):
             raise ValueError("Invalid cache time")
         key = json.dumps([adapter.market, collection_id, side])
+        rate_key = "portals" if adapter.market == "portals_public" else adapter.market
         self.db.execute("BEGIN IMMEDIATE")
         try:
             row = self.db.execute(
                 "SELECT next_at,payload FROM market_quote_cache WHERE cache_key=?", (key,)
             ).fetchone()
             gate = self.db.execute(
-                "SELECT next_at FROM market_quote_gate WHERE market=?", (adapter.market,)
+                "SELECT max(next_at) FROM market_quote_gate WHERE market IN (?,?)",
+                (rate_key, "portals_public" if rate_key == "portals" else rate_key),
             ).fetchone()
-            blocked = max(row[0] if row else 0, gate[0] if gate else 0) > now
+            blocked = max(row[0] if row else 0, (gate[0] or 0) if gate else 0) > now
             if not blocked:
                 self.db.execute(
                     "INSERT INTO market_quote_cache VALUES(?,?,NULL) "
@@ -370,7 +451,7 @@ class MarketCache:
                 self.db.execute(
                     "INSERT INTO market_quote_gate VALUES(?,?) "
                     "ON CONFLICT(market) DO UPDATE SET next_at=excluded.next_at",
-                    (adapter.market, now + 1),
+                    (rate_key, now + 1),
                 )
             self.db.commit()
         except BaseException:
@@ -393,7 +474,7 @@ class MarketCache:
             )
             self.db.execute(
                 "UPDATE market_quote_gate SET next_at=max(next_at,?) WHERE market=?",
-                (result.retry_at, adapter.market),
+                (result.retry_at, rate_key),
             )
         return result
 
@@ -413,6 +494,8 @@ class PaperProfit:
     roi: Decimal | None = None
     reasons: tuple[str, ...] = ()
     conditional: bool = True
+    buy_all_in: Decimal | None = None
+    sell_net: Decimal | None = None
 
 
 def paper_profit(
@@ -424,7 +507,7 @@ def paper_profit(
     now: float,
     max_age: float = 30,
 ) -> PaperProfit:
-    """One gift, all costs charged once; ROI uses buy price plus all leg costs."""
+    """One gift. Legacy route legs apply on exit and buyer rate applies on entry."""
     reasons = []
     if ask is None or ask.side != "ask":
         reasons.append("missing_ask")
@@ -477,5 +560,18 @@ def paper_profit(
         reasons.append("missing_fees")
     if reasons:
         return PaperProfit(reasons=tuple(dict.fromkeys(reasons)))
-    cost = ask.price + ask.price * fees.buyer_rate + bid.price * fees.seller_rate + sum(costs[2:])
-    return PaperProfit(bid.price - cost, (bid.price - cost) / cost)
+    flow = cashflow(
+        ask.price,
+        bid.price,
+        ask.price * fees.buyer_rate,
+        bid.price * fees.seller_rate + sum(costs[2:]),
+        Decimal(0),
+    )
+    if flow is None:
+        return PaperProfit(reasons=("invalid_arithmetic",))
+    return PaperProfit(
+        flow.profit,
+        flow.profit / flow.buy_all_in,
+        buy_all_in=flow.buy_all_in,
+        sell_net=flow.sell_net,
+    )

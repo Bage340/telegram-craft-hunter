@@ -38,7 +38,7 @@ def test_control_service_recovers_read_failures_without_replaying_commands(
     monkeypatch.setattr(module, "ControlPanel", Panel)
     with Store(tmp_path / "db") as db:
         db.set_state("gate", cooldown)
-        result = asyncio.run(module.serve_control(None, db, 61))
+        result = asyncio.run(module.serve_control(None, db, 61, data_root=tmp_path))
     assert len(attempts) == expected_attempts
     assert waits == [30] if cooldown == 0 else waits == [61]
     assert result == ({"sent": 1} if expected_attempts == 2 else {})

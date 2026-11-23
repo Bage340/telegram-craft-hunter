@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
-from .markets import FeeSchedule, HttpGet, MarketSnapshot, Quote, Side
+from .markets import FeeSchedule, HttpGet, MarketSnapshot, Quote, Side, retry_time
 
 EVENTS_URL = "https://gifts.coffin.meme/api/marketplace/events"
 CONTRACT_URL = "https://gifts.coffin.meme/MARKETPLACE_EVENTS.md"
@@ -36,13 +36,13 @@ def _text(value: object) -> str:
     return value
 
 
-def _occurred_at(value: object, now: float) -> float:
+def _occurred_at(value: object, now: float, *, retain_future=False) -> float:
     text = _text(value)
     parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
     if parsed.tzinfo is None or parsed.utcoffset() != timedelta(0):
         raise ValueError("Expected UTC event timestamp")
     result = parsed.timestamp()
-    if not math.isfinite(result) or not 0 <= result <= now:
+    if not math.isfinite(result) or result < 0 or (result > now and not retain_future):
         raise ValueError("Invalid or future event timestamp")
     return result
 
@@ -79,7 +79,16 @@ class TonnelEventAdapter:
 
     market = "tonnel"
 
-    def __init__(self, get: HttpGet, *, limit: int = 20, after: str | None = None):
+    def __init__(
+        self,
+        get: HttpGet,
+        *,
+        limit: int = 20,
+        after: str | None = None,
+        all_collections: bool = False,
+        retain_future: bool = False,
+    ):
+        self.all_collections, self.retain_future = all_collections, retain_future
         if type(limit) is not int or not 1 <= limit <= 500:
             raise ValueError("Tonnel replay limit must be 1..500")
         if after is not None:
@@ -121,12 +130,7 @@ class TonnelEventAdapter:
             }.get(response.status, f"http_{response.status}")
             retry_at = 0
             if response.status == 429:
-                metadata = {key.lower(): value for key, value in response.headers.items()}
-                try:
-                    delay = float(metadata.get("retry-after", "30"))
-                    retry_at = now + max(30, delay) if math.isfinite(delay) else now + 30
-                except (TypeError, ValueError, OverflowError):
-                    retry_at = now + 30
+                retry_at = retry_time(response.headers, now)
             return self._unavailable(reason, retry_at=retry_at)
         try:
             return self._parse(response.payload, collection_id, side, now)
@@ -160,7 +164,7 @@ class TonnelEventAdapter:
             ):
                 raise ValueError("Unsupported event envelope")
             event_id, kind = _text(row["eventId"]), _text(row["type"])
-            occurred_at = _occurred_at(row["occurredAt"], now)
+            occurred_at = _occurred_at(row["occurredAt"], now, retain_future=self.retain_future)
             if not isinstance(row["data"], Mapping):
                 raise ValueError("Invalid event data")
             if event_id in seen:
@@ -171,7 +175,7 @@ class TonnelEventAdapter:
             if kind not in EVENT_TYPES[side]:
                 continue  # Canonical sales exclude auction.finished and all barter/rent.
             quote = self._quote(row, occurred_at, side, now)
-            if quote.collection_id == collection:
+            if self.all_collections or quote.collection_id == collection:
                 quotes.append(quote)
         if rows and cursor != rows[-1]["eventId"]:
             raise ValueError("Replay cursor must identify the last processed event")
@@ -181,6 +185,7 @@ class TonnelEventAdapter:
             "ok" if quotes else "empty",
             tuple(quotes),
             fees=FeeSchedule(currency=""),
+            rows=len(rows),
         )
 
     def _quote(self, row: dict, occurred_at: float, side: str, now: float) -> Quote:
@@ -188,6 +193,8 @@ class TonnelEventAdapter:
         gift = _gift(data["gift"])
         price, asset = _money(data["price"]), _text(data["asset"])
         reasons = list(EVENT_LIMITATIONS)
+        if occurred_at > now:
+            reasons.append("CLOCK_SKEW")
         if type(data["price"]) is float:
             reasons.append("json_number_precision_unverified")
         if row["type"] == "listing.created":
@@ -228,6 +235,11 @@ class TonnelEventAdapter:
             source_confidence="verified_event_schema",
             attributes=tuple((name, gift[name]) for name in ("model", "backdrop", "symbol")),
             native_id=native_id,
+            event_id=row["eventId"],
+            source_stamp=row["occurredAt"],
+            gift_number=gift["gift_num"],
+            gift_name=gift["gift_name"],
+            unit_price_verified=side == "trade" and type(data["price"]) is not float,
             raw_attributes=json.dumps(evidence, ensure_ascii=False, sort_keys=True),
             fees=FeeSchedule(currency=asset),
             unknown_reasons=tuple(reasons),
