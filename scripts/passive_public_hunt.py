@@ -5,6 +5,8 @@ import asyncio
 import json
 import logging
 import time
+import uuid
+from collections import Counter
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -17,8 +19,12 @@ from craft_hunter.instance import InstanceLock
 from craft_hunter.main import client_for
 from craft_hunter.models import as_dict, entity_username
 from craft_hunter.owner_policy import observer_is_current, read_observer
+from craft_hunter.profile_continuity import KEY as CHECKPOINT_KEY
+from craft_hunter.profile_continuity import ClockChanged, ClockGuard
+from craft_hunter.profile_continuity import load as checkpoint_load
+from craft_hunter.profile_continuity import save as checkpoint_save
 from craft_hunter.profile_hunt import ProfileHunt, native_craft_input
-from craft_hunter.public_scout import SCOUT_APP_ID
+from craft_hunter.public_scout import SCOUT_APP_ID, experiment_path
 from craft_hunter.public_updates import PublicUpdateBuffer, difference_state
 from craft_hunter.runtime import Monitor
 from craft_hunter.storage import Store
@@ -205,8 +211,87 @@ async def _services(monitor, sink, result, stop_at):
         await asyncio.sleep(2)
 
 
-async def _experiment(reader, store, client, config, result, path, channel, seconds):
-    peer, pts, observer, message_id = await _bootstrap(reader, channel)
+async def _continuous_profiles(reader, store, sink, result, *, stop_at, channel, observer, resume):
+    hunt, inputs, saved_version = None, set(), None
+    if resume:
+        hunt, restored = checkpoint_load(store, reader, observer=observer, source_channel=channel)
+        result.update(restored)
+        result["restored_profiles"] = len(hunt.peers)
+
+    def progress():
+        result["active_cohort"] = hunt.summary() | {
+            "resume_supported": True,
+            "resume_freshness": "new_ordinary_read_required",
+        }
+        result["continuous_profile_count"] = len(hunt.peers)
+        for key in (
+            "verified_transitions",
+            "verified_fresh_intervals",
+            "verified_restart_gap_intervals",
+        ):
+            result[key] = hunt.counts[key]
+        result["failures"] = dict(hunt.failures)
+        inputs.update(
+            o.gift.id
+            for page in hunt.entries.values()
+            for o in page.values()
+            if native_craft_input(o.raw)
+        )
+        result["distinct_baseline_inputs"] = len(inputs)
+
+    try:
+        while time.monotonic() < stop_at:
+            capacity = 2 - (len(hunt.peers) if hunt else 0)
+            if capacity and sink.authors:
+                existing = {p.user_id for p in hunt.peers} if hunt else set()
+                peers = [sink.authors.popleft() for _ in range(min(4, len(sink.authors)))]
+                peers = [p for p in peers if p.user_id not in existing]
+                selection = {"profiles_sampled": []}
+                try:
+                    selected, baselines = await _select(reader, peers, selection)
+                finally:
+                    result["profiles_sampled"] += len(selection["profiles_sampled"])
+                selected = selected[:capacity]
+                if selected:
+                    if hunt is None:
+                        hunt = ProfileHunt(
+                            store, reader, [p for _, p in selected], source_channel=channel
+                        )
+                        result["cohorts_started"] += 1
+                    else:
+                        for _, peer in selected:
+                            hunt.peers.append(peer)
+                            hunt.entries[peer.user_id] = {}
+                    for _, peer in selected:
+                        gifts, at, mono = baselines[peer.user_id]
+                        await hunt._process(peer.user_id, hunt._page(gifts, peer.user_id, at))
+                        hunt.last_read[peer.user_id] = mono
+            if hunt:
+                await hunt.cycle()
+                progress()
+                version = tuple(sorted(hunt.last_read.items()))
+                if version != saved_version:
+                    checkpoint_save(store, hunt, observer=observer)
+                    result["checkpoint_written"] = True
+                    saved_version = version
+            await asyncio.sleep(min(1, max(0, stop_at - time.monotonic())))
+    finally:
+        if hunt:
+            progress()
+            checkpoint_save(store, hunt, observer=observer)
+            result["checkpoint_written"] = True
+
+
+async def _experiment(
+    reader, store, client, config, result, path, channel, seconds, *, continuous=False, resume=False
+):
+    guard = ClockGuard() if continuous else None
+
+    async def guarded_call(request):
+        return await guard.call(reader, request)
+
+    active_reader = SimpleNamespace(call=guarded_call) if guard else reader
+    peer, pts, observer, message_id = await _bootstrap(active_reader, channel)
     result.update(subscription_started_at=time.time(), native_pts_bootstrap=True, non_member=True)
     result["native_message_checkpoint"] = True
     result["message_ages_are_uncalibrated"] = True
@@ -233,16 +318,32 @@ async def _experiment(reader, store, client, config, result, path, channel, seco
                 live[key] += counts.get(key, 0)
         return live
 
-    monitor = Monitor(replace(config, notify=False, ranges=[], slugs=[], peers=[]), store, reader)
+    monitor = Monitor(
+        replace(config, notify=False, ranges=[], slugs=[], peers=[]), store, active_reader
+    )
+    profiles = (
+        _continuous_profiles(
+            active_reader,
+            store,
+            sink,
+            result,
+            stop_at=stop_at,
+            channel=channel,
+            observer=observer,
+            resume=resume,
+        )
+        if continuous
+        else _profiles(active_reader, store, sink, result, path, snapshot, stop_at, channel)
+    )
     tasks = [
-        asyncio.create_task(_subscribe(reader, peer, pts, sink, result, stop_at)),
-        asyncio.create_task(
-            _profiles(reader, store, sink, result, path, snapshot, stop_at, channel)
-        ),
+        asyncio.create_task(_subscribe(active_reader, peer, pts, sink, result, stop_at)),
+        asyncio.create_task(profiles),
         asyncio.create_task(_services(monitor, sink, result, stop_at)),
     ]
     try:
         while time.monotonic() < stop_at:
+            if guard:
+                guard.check()
             for task in tasks:
                 if task.done():
                     task.result()
@@ -260,15 +361,21 @@ async def _experiment(reader, store, client, config, result, path, channel, seco
                 raise outcome
 
 
-async def run(config, *, channel, database, seconds=120):
+async def run(config, *, channel, database, seconds=120, continuous=False, resume=False):
     if (
         not config.vault
         or type(seconds) is not int
         or not 120 <= seconds <= 600
         or channel not in SOURCES
+        or type(continuous) is not bool
+        or type(resume) is not bool
+        or resume
+        and not continuous
     ):
         raise ValueError("Protected session, verified source and120..600 seconds required")
-    path = _fresh_path(config, database)
+    path = experiment_path(config, database) if resume else _fresh_path(config, database)
+    if resume and not path.exists():
+        raise ValueError("Resume requires an existing marked experiment")
     restrict_directory(path.parent)
     result = dict(
         status="observing",
@@ -296,13 +403,20 @@ async def run(config, *, channel, database, seconds=120):
         global_recall=None,
         contact_checked=False,
         listing_status="UNKNOWN",
-        resume_supported=False,
+        resume_supported=continuous,
+        continuous=continuous,
+        resumed=resume,
+        run_id=uuid.uuid4().hex,
         internal_telethon_rpc_count=None,
         raw_handler_is_socket_proof=False,
     )
     with InstanceLock(config.vault + ".lock"), InstanceLock(config.database + ".lock"):
-        path.touch(exist_ok=False)
+        if not resume:
+            path.touch(exist_ok=False)
         with Store(config.database) as gates, Store(path) as store:
+            if resume and store.get_state(CHECKPOINT_KEY) is None:
+                raise ValueError("Resume requires a protected checkpoint")
+            prior_events = {row[0] for row in store.db.execute("SELECT event_key FROM events")}
             store.db.execute(f"pragma application_id={SCOUT_APP_ID}")
             client = client_for(config, catch_up=False)
             reader = Reader(
@@ -311,7 +425,24 @@ async def run(config, *, channel, database, seconds=120):
             try:
                 async with asyncio.timeout(seconds + 30):
                     await client.connect()
-                    await _experiment(reader, store, client, config, result, path, channel, seconds)
+                    await _experiment(
+                        reader,
+                        store,
+                        client,
+                        config,
+                        result,
+                        path,
+                        channel,
+                        seconds,
+                        continuous=continuous,
+                        resume=resume,
+                    )
+            except ClockChanged as exc:
+                result.update(
+                    status="clock_changed", error_type=type(exc).__name__, freshness_valid=False
+                )
+                result["untrusted_fresh_intervals"] = result.get("verified_fresh_intervals", 0)
+                result["verified_fresh_intervals"] = 0
             except TimeoutError as exc:
                 result.update(status="timed_out", error_type=type(exc).__name__)
             except (BudgetExhausted, *FLOOD_WAIT_ERRORS) as exc:
@@ -332,10 +463,22 @@ async def run(config, *, channel, database, seconds=120):
             result["event_kinds"] = dict(
                 store.db.execute("SELECT kind,count(*) FROM events GROUP BY kind")
             )
+            result["event_kinds_scope"] = "database_cumulative"
+            result["new_event_kinds"] = dict(
+                Counter(
+                    row[1]
+                    for row in store.db.execute("SELECT event_key,kind FROM events")
+                    if row[0] not in prior_events
+                )
+            )
             with store.db:
                 store.db.execute("UPDATE events SET delivery='disabled'")
             _write_json(path.with_suffix(".summary.json"), result)
             _write_json(path.with_suffix(".heartbeat.json"), result)
+            if continuous:
+                _write_json(
+                    path.with_name(path.stem + ".run-" + result["run_id"] + ".summary.json"), result
+                )
             return result
 
 
@@ -345,6 +488,8 @@ def main():
     parser.add_argument("--database", required=True)
     parser.add_argument("--seconds", type=int, default=120)
     parser.add_argument("--env", default="data/secure-local/local.env")
+    parser.add_argument("--continuous", action="store_true")
+    parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
     logging.getLogger("telethon").setLevel(logging.CRITICAL)
     logging.getLogger("craft_hunter").setLevel(logging.CRITICAL)
@@ -357,6 +502,8 @@ def main():
                         channel=args.channel,
                         database=args.database,
                         seconds=args.seconds,
+                        continuous=args.continuous,
+                        resume=args.resume,
                     )
                 )
             )

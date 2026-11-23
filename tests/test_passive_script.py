@@ -243,3 +243,148 @@ def test_initial_checkpoint_never_guessed_from_missing_or_non_native_rows(script
         script._initial_message_id(
             types.messages.ChannelMessages(123, len(messages), messages, [], [], []), 10
         )
+
+
+@pytest.mark.parametrize(
+    "options", [{"resume": True}, {"continuous": 1}, {"resume": 1, "continuous": True}]
+)
+def test_continuity_options_rejected_before_paths(script, monkeypatch, options):
+    monkeypatch.setattr(script, "_fresh_path", lambda *a: pytest.fail("No path mutation"))
+    with pytest.raises(ValueError):
+        asyncio.run(
+            script.run(
+                Config(vault="protected"), channel="PodarokDurovaChat", database="unused", **options
+            )
+        )
+
+
+def test_continuous_watch_reuses_cohort_beyond_90s_and_saves_checkpoint(
+    script, monkeypatch, tmp_path
+):
+    from collections import deque
+
+    from test_profile_hunt import FakeReader, raw
+
+    from craft_hunter.storage import Store
+
+    clock = [0.0]
+    monkeypatch.setattr(script.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(script.time, "time", lambda: 1000 + clock[0])
+
+    async def sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(script.asyncio, "sleep", sleep)
+    selected, written = [], []
+
+    async def select(reader, peers, result):
+        selected.append(True)
+        result["profiles_sampled"] = [{}]
+        return [(1, peers[0])], {
+            2: (
+                SimpleNamespace(gifts=[{"gift": raw(1)}], count=1, next_offset=None),
+                1000 + clock[0],
+                clock[0],
+            )
+        }
+
+    monkeypatch.setattr(script, "_select", select)
+    monkeypatch.setattr(
+        script, "checkpoint_save", lambda *a, **k: written.append(clock[0]), raising=False
+    )
+    reader = FakeReader()
+    reader.rows = [raw(1)]
+    result = {
+        "profiles_sampled": 0,
+        "cohorts_started": 0,
+        "distinct_baseline_inputs": 0,
+        "verified_transitions": 0,
+        "verified_fresh_intervals": 0,
+        "failures": {},
+    }
+    with Store(tmp_path / "exp.sqlite3") as store:
+        asyncio.run(
+            script._continuous_profiles(
+                reader,
+                store,
+                SimpleNamespace(authors=deque([types.InputPeerUser(2, 22)])),
+                result,
+                stop_at=125,
+                channel="PodarokDurovaChat",
+                observer=1,
+                resume=False,
+            )
+        )
+    assert len(selected) == 1 and result["cohorts_started"] == 1
+    assert len(reader.requests) == 4 and max(written) >= 120
+    assert len(written) <= 6 and result["verified_fresh_intervals"] == 0
+
+
+def test_resume_runner_preserves_archives_and_uses_same_database(script, monkeypatch, tmp_path):
+    from craft_hunter.storage import Store
+
+    path = tmp_path / "experiment.sqlite3"
+    config = Config(vault=str(tmp_path / "protected"), database=str(tmp_path / "main.sqlite3"))
+    monkeypatch.setattr(script, "_fresh_path", lambda *a: path)
+    monkeypatch.setattr(script, "experiment_path", lambda *a: path)
+    monkeypatch.setattr(script, "restrict_directory", lambda *a: None)
+    calls = []
+
+    class Client:
+        async def connect(self):
+            calls.append("connect")
+
+        async def disconnect(self):
+            calls.append("disconnect")
+
+    monkeypatch.setattr(script, "client_for", lambda *a, **k: Client())
+
+    async def experiment(
+        reader, store, client, config, result, path, channel, seconds, *, continuous, resume
+    ):
+        assert continuous
+        calls.append(resume)
+        store.set_state(script.CHECKPOINT_KEY, "test-only-encrypted-marker")
+        result["status"] = "deadline"
+
+    monkeypatch.setattr(script, "_experiment", experiment)
+    first = asyncio.run(
+        script.run(config, channel="PodarokDurovaChat", database=str(path), continuous=True)
+    )
+    second = asyncio.run(
+        script.run(
+            config, channel="PodarokDurovaChat", database=str(path), continuous=True, resume=True
+        )
+    )
+    assert first["run_id"] != second["run_id"] and second["resumed"] is True
+    assert len(list(tmp_path.glob("experiment.run-*.summary.json"))) == 2
+    assert calls == ["connect", False, "disconnect", "connect", True, "disconnect"]
+    with Store(path) as store:
+        assert store.db.execute("pragma quick_check").fetchone()[0] == "ok"
+
+
+def test_clock_changed_runner_never_exports_fresh_claim(script, monkeypatch, tmp_path):
+    path = tmp_path / "experiment.sqlite3"
+    config = Config(vault=str(tmp_path / "protected"), database=str(tmp_path / "main.sqlite3"))
+    monkeypatch.setattr(script, "_fresh_path", lambda *a: path)
+    monkeypatch.setattr(script, "restrict_directory", lambda *a: None)
+
+    class Client:
+        async def connect(self):
+            pass
+
+        async def disconnect(self):
+            pass
+
+    monkeypatch.setattr(script, "client_for", lambda *a, **k: Client())
+
+    async def experiment(*a, **k):
+        a[4]["verified_fresh_intervals"] = 1
+        raise script.ClockChanged("constant local reason")
+
+    monkeypatch.setattr(script, "_experiment", experiment)
+    result = asyncio.run(
+        script.run(config, channel="PodarokDurovaChat", database=str(path), continuous=True)
+    )
+    assert result["status"] == "clock_changed" and result["verified_fresh_intervals"] == 0
+    assert result["untrusted_fresh_intervals"] == 1 and result["freshness_valid"] is False

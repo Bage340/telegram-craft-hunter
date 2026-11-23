@@ -54,6 +54,7 @@ class Observation:
     gift: Gift
     raw: dict
     at: float
+    continuity_verified: bool = True
 
     def evidence(self):
         raw = {
@@ -251,6 +252,12 @@ class ProfileHunt:
             "direct_owner_matches_profile": _owned(raw, actor) if raw.get("owner_id") else None,
             "contact_checked": False,
             "craft_time": None,
+            "continuity_verified": before.continuity_verified,
+            "freshness_status": "RESTART_GAP_UNKNOWN"
+            if not before.continuity_verified
+            else "OBSERVED_INTERVAL"
+            if 0 <= verified_at - before.at <= 120
+            else "STALE",
         }
         # Validate evidence before Engine can persist a transition.
         json.dumps(proof)
@@ -270,7 +277,9 @@ class ProfileHunt:
             if event["kind"] == "confirmed_transition":
                 self.counts["verified_transitions"] += 1
                 self.counts[
-                    "verified_fresh_intervals"
+                    "verified_restart_gap_intervals"
+                    if not before.continuity_verified
+                    else "verified_fresh_intervals"
                     if 0 <= verified_at - before.at <= 120
                     else "verified_stale_intervals"
                 ] += 1

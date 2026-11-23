@@ -1546,3 +1546,28 @@ Raw handler может включать внутреннее восстанов�
 Крафт по-прежнему требует собственного ordinary-before и независимого direct after.
 Глобальный поток/recall/1–5s и главный fresh unknown craft критерий НЕ приняты.
 Текущая доказательная сводка: PUBLIC_UPDATES_REPORT.md; flipping paused.
+
+## 58. Непрерывность baselines и восстановление, 22–23.11
+
+Реализованы optional continuous/resume, DPAPI checkpoint с привязками observer/
+source/resolved DB, ограничением размера и проверкой согласованности snapshots.
+Первый restored переход имеет RESTART_GAP_UNKNOWN; свежесть требует нового
+ordinary read. ClockGuard останавливает опыт при расхождении wall/monotonic.
+Дедупликация и UUID archives сохраняются.863tests/Ruff/pip, независимый review GO.
+
+Native seed нашёл22публичных автора/13positive inputs; выбраны два профиля/7inputs.
+Separate-process resume действительно восстановил100наблюдений;124.850s/15RPC/0fresh.
+Затем4десятиминутные серии завершились252RPC/160profile reads/0fresh; пятая имеет
+только9RPC heartbeat и классифицирована interrupted. Старые данные сохранены.
+23.11 новый воспроизводимый seed CLI прошёл51.281s/26RPC, затем начат новый600s
+resume. Он завершён:600.035s watch/63RPC/40profile reads/0fresh/0errors.
+Сравнение checkpoints:те же2owners/7inputs, не расширение охвата. Следующая
+контрвыборка исключила этих двух публичных авторов:2других profiles/3inputs/
+58restored,120.025s watch/15RPC/0fresh/0errors. Для неё запущен отдельный bounded
+long-watch<=1h/600RPC с SHA256 core gate; итог пока ongoing. Core активных опытов заморожен.
+
+Main199/bot3ready topics и защищённая сессия сохранены, bot listener после загрузки
+восстановлен. Торговых сигналов/ownerDM/финансовых операций0. Главный fresh unknown
+craft критерий не выполнен, global recall и craft latency неизвестны. Следующий
+кандидат — targeted direct verification при исчезновении положительного input,
+без объявления disappearance/burn успешным craft. Отчёт: CONTINUITY_REPORT.md.
