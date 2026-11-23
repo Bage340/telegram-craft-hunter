@@ -21,7 +21,7 @@ from .dedicated_bot import (
     extract_creation_token,
 )
 from .flipping_cards import deliver, demo_quote
-from .flipping_sources import sources
+from .flipping_sources import DEFAULT_COLLECTION, sources
 from .flipping_worker import FlippingWorker
 from .forum import ForumRouter
 from .instance import InstanceLock
@@ -29,6 +29,7 @@ from .main import client_for
 from .paths import project_root
 from .purchase import PortalsPurchase, PurchaseCoordinator
 from .storage import Store
+from .telegram_gift_photo import fetch_telegram_gift_photo
 from .vault import load_vault, restrict_directory, save_vault
 
 ROOT = project_root()
@@ -230,6 +231,39 @@ async def paper_demo(identity, store, *, run_key, placeholder=False):
         )
 
 
+async def paper_portals_review(identity, store, *, listing_id, run_key, env, demo=False):
+    folder = ROOT / "data" / "secure-market"
+    portals = sources(folder, enabled=("portals",))["portals"]
+    try:
+        detail = await portals.detail(DEFAULT_COLLECTION, listing_id)
+        if detail.status != "ok":
+            return {"status": "unavailable", "reason": detail.reason or "listing_not_active"}
+        quote = detail.quotes[0]
+    finally:
+        await portals.close()
+    photo = await fetch_telegram_gift_photo(quote, env=env, owner_id=identity.owner_id)
+    transport = DedicatedBotTransport(identity, store)
+    bot_id = await transport.verify_identity()
+    router = ForumRouter(
+        store,
+        transport,
+        approved_chat_id=identity.approved_chat_id,
+        owner_user_id=identity.owner_id,
+        bot_user_id=bot_id,
+    )
+    with PurchaseCoordinator(BOT_DIR / "paper-purchases.sqlite3") as coordinator:
+        return await deliver(
+            router,
+            coordinator,
+            quote,
+            (),
+            demo=demo,
+            listing_review=True,
+            gift_photo=photo,
+            dedupe_key="v15-portals-review:" + run_key,
+        )
+
+
 async def serve_control(identity, store, seconds, *, data_root=None):
     root = ROOT / "data" if data_root is None else data_root
     bot_dir = root / "secure-bot"
@@ -309,6 +343,10 @@ def main():
     demo = sub.add_parser("paper-demo")
     demo.add_argument("--run-key", default="acceptance")
     demo.add_argument("--placeholder", action="store_true")
+    review = sub.add_parser("paper-portals-review")
+    review.add_argument("--listing", required=True)
+    review.add_argument("--run-key", required=True)
+    review.add_argument("--demo-confirmation", action="store_true")
     control = sub.add_parser("serve-control")
     control.add_argument("--seconds", type=float, default=1800)
     forum = sub.add_parser("setup-forum")
@@ -335,6 +373,17 @@ def main():
                             store,
                             run_key=args.run_key,
                             placeholder=args.placeholder,
+                        )
+                    )
+                elif args.command == "paper-portals-review":
+                    result = asyncio.run(
+                        paper_portals_review(
+                            identity,
+                            store,
+                            listing_id=args.listing,
+                            run_key=args.run_key,
+                            env=args.env,
+                            demo=args.demo_confirmation,
                         )
                     )
                 elif args.command == "serve-control":

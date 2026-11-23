@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Protocol
 
+from .portals_listing import portals_share_url
+
 MAX_TTL = 300
 
 
@@ -87,7 +89,7 @@ class PortalsPurchase:
         required = quote.price
         balance = await self.source.balance()
         if balance.currency != quote.currency or balance.available is None:
-            return Preflight(required=required, reason="balance_unknown")
+            return Preflight(required=required, reason=balance.reason or "balance_unknown")
         return Preflight(
             required,
             balance.available,
@@ -121,6 +123,8 @@ class PurchaseCoordinator:
             CREATE TABLE IF NOT EXISTS paper_card_deliveries(
                 intent TEXT PRIMARY KEY, chat INTEGER NOT NULL, dedupe TEXT NOT NULL,
                 UNIQUE(chat,dedupe));
+            CREATE TABLE IF NOT EXISTS paper_listing_links(
+                intent TEXT PRIMARY KEY, url TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS paper_purchase_audit(
                 at REAL NOT NULL, intent TEXT NOT NULL, outcome TEXT NOT NULL);
         """)
@@ -167,7 +171,12 @@ class PurchaseCoordinator:
         expires_at,
         demo=False,
         delivery_key=None,
+        exact_url=None,
     ):
+        if exact_url is not None and (
+            market != "portals" or exact_url != portals_share_url(listing)
+        ):
+            raise ValueError("Unverified Portals listing link")
         if (
             not money(price, positive=True)
             or not money(max_total, positive=True)
@@ -209,6 +218,8 @@ class PurchaseCoordinator:
                     demo,
                 ),
             )
+            if exact_url is not None:
+                self.db.execute("INSERT INTO paper_listing_links VALUES(?,?)", (key, exact_url))
             if delivery_key is not None:
                 self.db.execute(
                     "INSERT INTO paper_card_deliveries VALUES(?,?,?)",
@@ -250,6 +261,16 @@ class PurchaseCoordinator:
             ).fetchone()
             is not None
         )
+
+    def bound_share_url(self, key, audience):
+        row = self.db.execute(
+            "SELECT link.url,intent.listing FROM paper_listing_links link "
+            "JOIN paper_intents intent ON intent.key=link.intent "
+            "WHERE intent.key=? AND intent.owner=? AND intent.bot=? AND intent.chat=? "
+            "AND intent.thread=? AND intent.message=? AND intent.message>0",
+            (key, *astuple(audience)),
+        ).fetchone()
+        return row[0] if row and row[0] == portals_share_url(row[1]) else None
 
     def _intent(self, key, audience, now):
         row = self.db.execute(

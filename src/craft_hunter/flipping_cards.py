@@ -11,9 +11,10 @@ from urllib.request import Request, build_opener
 
 from .bot_api import NoRedirect
 from .markets import Quote
+from .portals_listing import PORTALS_SHARE_SOURCE, portals_share_url
 from .purchase import MAX_TTL, Audience
+from .telegram_gift_photo import PHOTO_LIMIT, VerifiedGiftPhoto, validate_photo
 
-PHOTO_LIMIT = 5_000_000
 MARKET_LINKS = {
     "portals": "https://t.me/portals",
     "tonnel": "https://t.me/tonnel_network_bot/gifts",
@@ -39,32 +40,21 @@ def photo_url(quote):
 
 
 def verified_photo(quote):
-    from PIL import Image
-
     request = Request(photo_url(quote), method="GET")
     with build_opener(NoRedirect()).open(request, timeout=12) as response:
         content_type = response.headers.get_content_type()
         if content_type not in {"image/jpeg", "image/png"}:
             raise ValueError("Unsupported photo content type")
         data = response.read(PHOTO_LIMIT + 1)
-    if not data or len(data) > PHOTO_LIMIT:
-        raise ValueError("Photo exceeds byte limit")
-    with Image.open(io.BytesIO(data), formats=("JPEG", "PNG")) as image:
-        expected = {"JPEG": "image/jpeg", "PNG": "image/png"}[image.format]
-        width, height = image.size
-        if (
-            content_type != expected
-            or width + height > 10000
-            or width * height > 16_000_000
-            or max(width, height) > min(width, height) * 20
-            or getattr(image, "is_animated", False)
-        ):
-            raise ValueError("Invalid photo dimensions or format")
-        image.load()
-    return data
+    return validate_photo(data, content_type)
 
 
 def _exact_link(quote):
+    if quote.market == "portals" and quote.exact_url_source == PORTALS_SHARE_SOURCE:
+        expected = portals_share_url(quote.native_id)
+        if quote.side == "ask" and expected and quote.exact_url == expected:
+            return expected
+        return None
     if not quote.exact_url or quote.exact_url_source != "verified_official_share":
         return None
     url = urlsplit(quote.exact_url)
@@ -96,19 +86,24 @@ def _amount(value):
     return str(value) if len(str(value)) <= 20 else f"{value:.6g}"
 
 
-def card(quote, windows, key, *, demo=False, economics=None, now=None):
-    exact = None if demo else _exact_link(quote)
+def card(quote, windows, key, *, demo=False, economics=None, now=None, listing_review=False):
+    exact = _exact_link(quote) if listing_review or not demo else None
     # Plain text avoids entity injections from remote trait names.
     stamp = time.time() if now is None else now
     display = quote.gift_name or quote.telegram_reference or "Подарок"
     suffix = f" #{quote.gift_number}" if quote.gift_number else ""
     headline = "ДЕМО / НЕ РЕАЛЬНЫЙ ЛОТ" if demo else "PAPER · Флиппинг"
+    if listing_review:
+        headline = "PAPER · Проверка лота"
+        if demo:
+            headline += " · ДЕМО подтверждения"
     trait_values = " / ".join(_line(value, 38) for _, value in quote.attributes[:3]) or "н/д"
     lines = [
         headline,
         f"{_line(display, 60)}{suffix} · {MARKET_NAMES[quote.market]}",
         f"Модель / фон / символ: {trait_values}",
-        f"Вход{' (пример)' if demo else ''}: {_amount(quote.price)} {quote.currency}",
+        f"Вход{' (пример)' if demo and not listing_review else ''}: "
+        f"{_amount(quote.price)} {quote.currency}",
     ]
     lookup = {window.days: window for window in windows}
     for days in (7, 14, 30):
@@ -129,7 +124,7 @@ def card(quote, windows, key, *, demo=False, economics=None, now=None):
             f"Прибыль {_amount(economics.profit)} {quote.currency} · ROI {economics.roi:.2f}% "
             f"· окуп {economics.payback:.2f}%",
         ]
-    if not demo:
+    if listing_review or not demo:
         lines.append(f"Котировка: {max(0, int(stamp - quote.observed_at))} с назад")
     if not exact:
         lines.append("Точная ссылка на лот не подтверждена.")
@@ -166,7 +161,11 @@ async def deliver(
     economics=None,
     dedupe_key,
     placeholder=False,
+    listing_review=False,
+    gift_photo=None,
 ):
+    if listing_review and (placeholder or quote.market != "portals" or _exact_link(quote) is None):
+        raise ValueError("Verified Portals listing review required")
     if placeholder and not demo:
         raise ValueError("Placeholder cards are diagnostic only")
     thread_id = router.flipping_thread()
@@ -183,10 +182,19 @@ async def deliver(
         return {"status": existing[0], "message_id": existing[1], "deduplicated": True}
     if key:
         return {"status": "uncertain", "message_id": None, "deduplicated": True}
-    photo = (
-        _diagnostic_placeholder() if placeholder else await asyncio.to_thread(verified_photo, quote)
-    )
-    if not demo and (_exact_link(quote) is None or economics is None):
+    if gift_photo is not None:
+        if (
+            not isinstance(gift_photo, VerifiedGiftPhoto)
+            or gift_photo.slug != quote.telegram_reference
+            or gift_photo.source != "telegram_unique_gift_webpage"
+        ):
+            raise ValueError("Unverified or mismatched listing photo")
+        photo = validate_photo(gift_photo.data)
+    elif placeholder:
+        photo = _diagnostic_placeholder()
+    else:
+        photo = await asyncio.to_thread(verified_photo, quote)
+    if not (demo or listing_review) and (_exact_link(quote) is None or economics is None):
         raise ValueError("Real opportunity requires verified route and exact lot")
     key = coordinator.create(
         quote.market,
@@ -194,13 +202,23 @@ async def deliver(
         quote.native_id,
         quote.currency,
         quote.price,
-        quote.price if demo else economics.buy_all_in,
+        quote.price if demo or listing_review else economics.buy_all_in,
         audience,
         expires_at=time.time() + MAX_TTL,
         demo=demo,
         delivery_key=dedupe_key,
+        exact_url=_exact_link(quote)
+        if quote.market == "portals" and (listing_review or not demo)
+        else None,
     )
-    caption, markup = card(quote, windows, key, demo=demo, economics=economics)
+    caption, markup = card(
+        quote,
+        windows,
+        key,
+        demo=demo,
+        economics=economics,
+        listing_review=listing_review,
+    )
     if placeholder:
         caption += "\nФОТО НЕ ПОЛУЧЕНО · нейтральная заглушка."
     result = await router.send_photo(caption, photo, markup, dedupe_key)
@@ -215,6 +233,9 @@ async def deliver(
         "buttons": [button["text"] for button in markup["inline_keyboard"][0]],
         "photo_bytes": len(photo),
         "gift_photo_verified": not placeholder,
+        "photo_source": (
+            gift_photo.source if gift_photo else "placeholder" if placeholder else "fragment"
+        ),
     }
 
 
@@ -297,6 +318,8 @@ async def handle_callback(panel, coordinator, update, match):
         if outcome == "rejected":
             return outcome
         text = "Записано в журнал симуляций." if outcome in {"PAPER", "PAPER_DEMO"} else outcome
+    if exact_url := coordinator.bound_share_url(key, audience):
+        keyboard.append([{"text": "🔗 Открыть лот", "url": exact_url}])
     response = await panel.transport.call(
         "editMessageCaption",
         {

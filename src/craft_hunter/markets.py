@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Literal, Protocol
 from uuid import UUID
 
+from .portals_listing import PORTALS_SHARE_SOURCE, portals_share_url
 from .purchase import cashflow
 
 Side = Literal["ask", "bid", "trade", "config"]
@@ -327,6 +328,7 @@ class PortalsAdapter:
             number = nft.get("external_collection_number")
             if type(number) is not int or number < 1:
                 number = None
+            share_url = portals_share_url(nft["id"]) if side == "ask" else None
             quotes.append(
                 Quote(
                     self.market,
@@ -352,6 +354,8 @@ class PortalsAdapter:
                     photo_url=nft.get("photo_url")
                     if isinstance(nft.get("photo_url"), str)
                     else None,
+                    exact_url=share_url,
+                    exact_url_source=PORTALS_SHARE_SOURCE if share_url else None,
                     source_stamp=row.get("created_at") if side == "trade" else None,
                     unit_price_verified=side == "trade" and row.get("bundle") is False,
                     raw_attributes=json.dumps(

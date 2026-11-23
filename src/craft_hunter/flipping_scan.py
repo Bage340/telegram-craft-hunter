@@ -174,19 +174,29 @@ async def collect_portals(source, store, collection, page_budget, *, acceptance=
                     "side": "balance",
                     "status": "ok" if balance.available is not None else "unavailable",
                     "reason": balance.reason,
+                    "http_status": balance.http_status,
                 }
             )
 
     await scan()
+    rejections = Counter()
+    scope_matched = 0
+    for ask in asks.values():
+        matches_scope = any(scope_matches(ask, bid) is True for bid in bids)
+        scope_matched += int(matches_scope)
+        if not ask.exact_url:
+            rejections["exact_lot_link_unverified"] += 1
+        elif not matches_scope:
+            rejections["scope_matched_bid_unavailable"] += 1
+        else:
+            rejections["execution_route_unverified"] += 1
     report.update(
         unique_asks=len(asks),
         bids=len(bids),
-        scope_matched=sum(
-            any(scope_matches(ask, bid) is True for bid in bids) for ask in asks.values()
-        ),
-        exact_lot_links=0,
+        scope_matched=scope_matched,
+        exact_lot_links=sum(q.exact_url is not None for q in asks.values()),
         photo_fields=sum(q.photo_url is not None for q in asks.values()),
-        rejections={"exact_lot_link_unverified": len(asks)},
+        rejections=dict(rejections),
         elapsed_seconds=round(time.time() - started, 3),
     )
     return report, next(iter(asks.values()), None)

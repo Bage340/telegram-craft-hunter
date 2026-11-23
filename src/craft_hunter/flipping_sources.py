@@ -51,8 +51,9 @@ PORTALS = Capabilities(
     bids=True,
     history=True,
     photo_field=True,
-    balance=False,
-    reason="base_fee_only; exact_lot_link_unverified",
+    exact_links=True,
+    balance=True,
+    reason="base_fee_only; wallet_may_be_unavailable",
 )
 TONNEL = Capabilities(
     "tonnel",
@@ -82,6 +83,7 @@ class Balance:
     available: Decimal | None = None
     frozen: Decimal | None = None
     reason: str = ""
+    http_status: int | None = None
 
 
 class PortalsPacedGet:
@@ -151,17 +153,26 @@ class PortalsSource:
     def balance(self):
         try:
             response = self.adapter.read("/users/wallets/", {})
-            if response.status != 200:
-                return Balance("GRAM", reason=f"http_{response.status}")
+        except OSError:
+            return Balance("GRAM", reason="wallet_read_failed")
+        status = response.status
+        if status != 200:
+            reason = {
+                401: "wallet_auth_rejected",
+                403: "wallet_access_blocked",
+                429: "wallet_rate_limited",
+            }.get(status, "wallet_server_error" if 500 <= status <= 599 else "wallet_http_error")
+            return Balance("GRAM", reason=reason, http_status=status)
+        try:
             values = [response.payload[key] for key in ("balance", "frozen_funds")]
-            if not all(isinstance(v, str) for v in values):
+            if not all(isinstance(value, str) and len(value) <= 64 for value in values):
                 raise ValueError("Wallet amounts must be decimal strings")
             available, frozen = map(Decimal, values)
             if any(not v.is_finite() or v < 0 for v in (available, frozen)):
                 raise ValueError("Invalid wallet amount")
-            return Balance("GRAM", available, frozen)
-        except (OSError, KeyError, TypeError, InvalidOperation, ValueError):
-            return Balance("GRAM", reason="wallet_unavailable")
+        except (KeyError, TypeError, InvalidOperation, ValueError):
+            return Balance("GRAM", reason="wallet_schema_unverified", http_status=status)
+        return Balance("GRAM", available, frozen, http_status=status)
 
 
 def tonnel_get(url, *, params, headers):
