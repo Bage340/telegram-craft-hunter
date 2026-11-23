@@ -64,7 +64,7 @@ def doctor(config):
     }
 
 
-def client_for(config, *, catch_up=True):
+def client_for(config, *, catch_up=True, receive_updates=True):
     config.require_credentials()
     if any(schema_check().values()):
         raise ValueError("Installed Telethon schema lacks required craft fields")
@@ -86,6 +86,7 @@ def client_for(config, *, catch_up=True):
         raise_last_call_error=True,
         sequential_updates=True,
         catch_up=catch_up,
+        receive_updates=receive_updates,
     )
 
 

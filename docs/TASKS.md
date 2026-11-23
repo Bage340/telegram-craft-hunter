@@ -3,7 +3,8 @@
 - [x] Read-only адаптеры и явные capability blockers трёх рынков.
 - [x] Сбор ограниченной выборки, хранение completed sales и неполного coverage.
 - [x] Демо sendPhoto, два доставленных callback и один PAPER_DEMO.
-- [ ] Portals: точное фото, exact lot URL, bundle, подтверждённая экономика и wallet.
+- [x] Portals: точное фото Telegram, exact lot URL и классификация wallet после 500.
+- [ ] Portals: семантика bundle, полная экономика и исполнимость выхода.
 - [ ] Tonnel: восстановление публичного replay, live consumer и current quotes.
 - [ ] MRKT: одобренный интерфейс чтения Gifts.
 - [ ] Торговые пороги в панели, реальная карточка и длительный PAPER baseline.
