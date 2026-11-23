@@ -42,6 +42,9 @@ READ_PARAMS = frozenset(
         "ids",
         "tg_ids",
         "is_owned",
+        "filter_by_models",
+        "filter_by_backdrops",
+        "filter_by_symbols",
     }
 )
 
@@ -128,7 +131,15 @@ def _preflight(
         raise ValueError("Invalid read-only query parameters")
     if parsed.path.endswith("/users/wallets/") and params:
         raise ValueError("Wallet query parameters are not permitted")
-    if not parsed.path.endswith("/nfts/search") and {"ids", "tg_ids", "is_owned"} & params.keys():
+    item_parameters = {
+        "ids",
+        "tg_ids",
+        "is_owned",
+        "filter_by_models",
+        "filter_by_backdrops",
+        "filter_by_symbols",
+    }
+    if not parsed.path.endswith("/nfts/search") and item_parameters & params.keys():
         raise ValueError("Detail parameters require NFT search")
     clean_headers = {}
     for key, value in headers.items():

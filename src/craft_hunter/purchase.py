@@ -81,6 +81,10 @@ class PortalsPurchase:
             return Preflight(reason="price_changed")
         if quote.status != "active" or quote.self_owned is not False or quote.unlocked is not True:
             return Preflight(reason="availability_ownership_or_lock")
+        if quote.single_gift is not True:
+            return Preflight(reason="ask_bundle_or_unverified")
+        if quote.fiat_in_progress is not False:
+            return Preflight(reason="ask_restricted_or_unverified")
         fees = await self.source.fees(intent["collection"])
         if fees.status != "ok" or fees.fees.seller_rate is None:
             return Preflight(reason="fee_evidence_unavailable")
@@ -88,7 +92,7 @@ class PortalsPurchase:
         # No deposit, withdrawal or offer is part of this entry route.
         required = quote.price
         balance = await self.source.balance()
-        if balance.currency != quote.currency or balance.available is None:
+        if balance.reason or balance.currency != quote.currency or balance.available is None:
             return Preflight(required=required, reason=balance.reason or "balance_unknown")
         return Preflight(
             required,
