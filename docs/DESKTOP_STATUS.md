@@ -1,3 +1,18 @@
+# Срез 23.11: восстановление наблюдения
+
+Сессия сохранена, новый seed CLI реально выполнил26RPC без повторной авторизации.
+Main199snapshots/bot3ready topics quick_check=ok. После загрузки HOME-PC в07:41
+обработчик бота снова listening, штатный запуск на12h. Installed wheel сохранён;
+исследовательский код выполняется из1_working.
+
+Ночной long-watch:4полные серии/252RPC/0fresh, затем промежуточный heartbeat9RPC;
+нет final summary. Это interrupted, не часовой PASS. Новый600s resume запущен
+23.11 отдельно:100observations/2profiles/7inputs восстановлены. Окончательный
+результат ещё требуется принять.863tests/Ruff/pip/independent review GO.
+[Подробный отчёт](CONTINUITY_REPORT.md). Главная цель свежего неизвестного craft OPEN.
+
+---
+
 # Продолжение22.11 вечером: native public Updates
 
 [Текущий отчёт](PUBLIC_UPDATES_REPORT.md): rolling/native серии завершены,

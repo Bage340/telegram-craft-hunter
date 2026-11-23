@@ -1,5 +1,23 @@
 # Задачи и критерии приёмки
 
+## Продолжение 23.11 — сохраняемые baselines
+
+- [x] DPAPI checkpoint с привязкой observer/source/DB, пределами размера и проверкой committed snapshots.
+- [x] Resume: первый переход после разрыва — RESTART_GAP_UNKNOWN; fresh только после нового ordinary read.
+- [x] ClockGuard; отдельные UUID summary и cumulative/new event counters.
+- [x] Настоящий separate-process resume:100observations/2profiles/7inputs.
+- [x] Четыре600s серии:252explicitRPC/160profile reads/0fresh; пятая честно interrupted.
+- [x] Публичный seed CLI реально проверен23.11:51.281s/26RPC/22authors/7selected inputs.
+- [x] 863tests/Ruff/pip; независимый финальный review22tests GO.
+- [ ] Реальный свежий неизвестный craft остаётся главным непрошедшим критерием.
+- [ ] Принять окончательный summary нового600s опыта23.11, не подменяя его heartbeat.
+- [ ] Затем проверить ограниченный direct-after при исчезновении положительного input;
+      disappearance/burn/смена владельца сами по себе не craft.
+
+Core активного опыта не менять до подтверждённого завершения процесса. Старое
+`observing` в JSON не означает живой процесс: сверять PID/creation/heartbeat.
+Отчёт: [CONTINUITY_REPORT](CONTINUITY_REPORT.md). Торговые уведомления выключены.
+
 ## Текущий приоритет22.11 — крафт-охота
 
 - [x] Native departure hunt30min/162RPC,4 фактически unlisted inputs,0fresh.
