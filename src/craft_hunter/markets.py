@@ -71,6 +71,9 @@ class Quote:
     photo_url: str | None = None
     exact_url: str | None = None
     exact_url_source: str | None = None
+    single_gift: bool | None = None
+    fiat_in_progress: bool | None = None
+    expiry_known: bool = False
 
 
 @dataclass(frozen=True)
@@ -84,6 +87,8 @@ class MarketSnapshot:
     fees: FeeSchedule = field(default_factory=FeeSchedule)
 
     rows: int = 0
+    excluded_bundle_rows: int = 0
+    excluded_unknown_sales: int = 0
 
 
 @dataclass(frozen=True)
@@ -182,7 +187,21 @@ class PortalsAdapter:
         offset: int = 0,
         period: str | None = None,
         listing_id: str | None = None,
+        bid_scope: str | None = None,
+        book_limit: int = 20,
+        ask_traits: Mapping[str, str] | None = None,
     ) -> MarketSnapshot:
+        if bid_scope not in (None, "broad", "trait") or (bid_scope and side != "bid"):
+            raise ValueError("Invalid book scope")
+        if type(book_limit) is not int or not 1 <= book_limit <= 100:
+            raise ValueError("Invalid collection book limit")
+        if ask_traits and (
+            side != "ask"
+            or listing_id is not None
+            or set(ask_traits) - {"models", "backdrops", "symbols"}
+            or any(not isinstance(t, str) or not t.strip() or "," in t for t in ask_traits.values())
+        ):
+            raise ValueError("Invalid listing trait filter")
         if self.requires_key and not self._key:
             return MarketSnapshot(self.market, "unavailable", reason="auth_required")
         UUID(collection_id)
@@ -207,6 +226,8 @@ class PortalsAdapter:
             params.update(status="listed", sort_by="price asc", offset=str(offset))
             if listing_id is not None:
                 params.update(ids=listing_id, limit="1")
+            if ask_traits:
+                params.update({f"filter_by_{name}": value for name, value in ask_traits.items()})
         elif side == "trade":
             # The live API accepts the filter alias 'buy', while returned completed
             # events are named 'purchase'. A requested period was not validated live.
@@ -216,7 +237,9 @@ class PortalsAdapter:
         elif side == "config":
             params = {}
         elif side == "bid":
-            params = {"limit": "20"}
+            params = {"limit": str(book_limit)}
+            if bid_scope:
+                params["scope"] = bid_scope
         else:
             raise ValueError("Unsupported quote side")
         try:
@@ -265,14 +288,30 @@ class PortalsAdapter:
         else:
             rows = _rows(payload["results" if side == "ask" else "actions"])
         quotes = []
+        excluded_bundle_rows = excluded_unknown_sales = 0
         for row in rows:
-            if side == "trade" and row.get("type") != "purchase":
-                continue
+            if side == "trade":
+                action = row.get("type")
+                if action == "bundle_purchase":
+                    excluded_bundle_rows += 1
+                    continue
+                if action != "purchase":
+                    continue
+            trade_gift = row.get("nft") if side == "trade" else None
+            if side == "trade":
+                bundle = row.get("bundle")
+                nested = trade_gift.get("bundle_id") if isinstance(trade_gift, dict) else None
+                if (bundle is not None and bundle is not False) or nested is not None:
+                    excluded_bundle_rows += 1
+                    continue
+                if not isinstance(trade_gift, dict):
+                    excluded_unknown_sales += 1
+                    continue
             if side == "ask" and row.get("status") != "listed":
                 continue
             if side == "bid" and row.get("status") != "pending":
                 continue
-            nft = row["nft"] if side == "trade" else row
+            nft = trade_gift if side == "trade" else row
             if (
                 not isinstance(nft, dict)
                 or nft["collection_id"] != collection
@@ -303,7 +342,11 @@ class PortalsAdapter:
                     scope = filters
                 if scope not in {"broad", "trait"}:
                     raise ValueError("Invalid bid scope")
-                owned = True if row.get("sender_id") is not None else None
+                if "sender_id" in row:
+                    owned = True if row["sender_id"] is not None else None
+                elif self.requires_key:
+                    # The authenticated contract exposes sender_id only for the key's owner.
+                    owned = False
                 if depth == 0 or (expiry is not None and expiry <= now):
                     continue
             source_at = _timestamp(
@@ -357,7 +400,14 @@ class PortalsAdapter:
                     exact_url=share_url,
                     exact_url_source=PORTALS_SHARE_SOURCE if share_url else None,
                     source_stamp=row.get("created_at") if side == "trade" else None,
-                    unit_price_verified=side == "trade" and row.get("bundle") is False,
+                    unit_price_verified=side == "trade" and "bundle" in row,
+                    single_gift=nft["bundle_id"] is None
+                    if side == "ask" and "bundle_id" in nft
+                    else None,
+                    fiat_in_progress=row.get("fiat_purchase_in_progress")
+                    if side == "ask" and type(row.get("fiat_purchase_in_progress")) is bool
+                    else None,
+                    expiry_known=side == "bid" and "expires_at" in row,
                     raw_attributes=json.dumps(
                         row["scope"]
                         if side == "bid" and isinstance(row["scope"], dict)
@@ -367,7 +417,12 @@ class PortalsAdapter:
                 )
             )
         return MarketSnapshot(
-            self.market, "ok" if quotes else "empty", tuple(quotes), rows=len(rows)
+            self.market,
+            "ok" if quotes else "empty",
+            tuple(quotes),
+            rows=len(rows),
+            excluded_bundle_rows=excluded_bundle_rows,
+            excluded_unknown_sales=excluded_unknown_sales,
         )
 
 

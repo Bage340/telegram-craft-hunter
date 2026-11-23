@@ -33,6 +33,8 @@ QUOTE = Quote(
     exact_url_source=PORTALS_SHARE_SOURCE,
     self_owned=False,
     unlocked=True,
+    single_gift=True,
+    fiat_in_progress=False,
 )
 
 
@@ -114,6 +116,24 @@ def test_preflight_preserves_wallet_blocker_without_exposing_balances():
     result = asyncio.run(PortalsPurchase(Source()).preflight(intent, now=100))
     assert result.reason == "wallet_server_error"
     assert result.available is None and result.frozen is None
+
+
+@pytest.mark.parametrize(
+    ("fields", "reason"),
+    (
+        ({"single_gift": False}, "ask_bundle_or_unverified"),
+        ({"single_gift": None}, "ask_bundle_or_unverified"),
+        ({"fiat_in_progress": True}, "ask_restricted_or_unverified"),
+        ({"fiat_in_progress": None}, "ask_restricted_or_unverified"),
+    ),
+)
+def test_listing_review_blocks_bundle_and_fiat_before_wallet(fields, reason):
+    class Source:
+        async def detail(self, collection, listing):
+            return MarketSnapshot("portals", "ok", (replace(QUOTE, **fields),))
+
+    intent = {"collection": "collection", "listing": LISTING, "currency": "GRAM", "price": "9"}
+    assert asyncio.run(PortalsPurchase(Source()).preflight(intent, now=100)).reason == reason
 
 
 def test_callback_keeps_only_the_link_accepted_at_delivery(tmp_path):

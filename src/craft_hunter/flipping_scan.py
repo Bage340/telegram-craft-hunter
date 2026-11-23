@@ -12,6 +12,7 @@ from .instance import InstanceLock
 from .market_binding import scope_matches
 from .market_history import SaleStore
 from .paths import project_root
+from .portals_exit import exit_summary, match_exit, resolve_seller_rate
 from .vault import restrict_directory
 
 
@@ -91,7 +92,7 @@ async def collect_tonnel(source, store, page_budget):
 async def collect_portals(source, store, collection, page_budget, *, acceptance=False):
     started = time.time()
     report = {"status": "READ_ONLY", "calls": [], "accepted": 0}
-    asks, bids = {}, ()
+    asks, bids, estimates = {}, (), {}
 
     async def read(side, cursor=None, *, period=None):
         page = await source.page(collection, side, cursor, period=period)
@@ -119,20 +120,67 @@ async def collect_portals(source, store, collection, page_budget, *, acceptance=
             if page.terminal or page.next_cursor is None:
                 break
             cursor = page.next_cursor
-        page = await read("bid")
-        if not _successful(page):
-            return
-        bids = page.snapshot.quotes
+        for scope in ("broad", "trait"):
+            book = await source.scoped_offers(collection, scope, limit=20)
+            report["calls"].append(
+                {
+                    "side": "bid",
+                    "scope": scope,
+                    "status": book.status,
+                    "reason": book.reason,
+                    "rows": book.rows,
+                }
+            )
+            if book.status not in {"ok", "empty"}:
+                return
+            scoped = tuple(quote for quote in book.quotes if quote.scope == scope)
+            report["calls"][-1]["scope_mismatches"] = len(book.quotes) - len(scoped)
+            bids += scoped
         fees = await source.fees(collection)
         report["calls"].append({"side": "config", "status": fees.status, "reason": fees.reason})
         report["base_seller_rate"] = str(fees.fees.seller_rate) if fees.status == "ok" else None
         if fees.status != "ok":
             return
+        zero_commission = await source.zero_commission(collection)
+        rate = resolve_seller_rate(fees.fees, zero_commission)
+        report["calls"].append(
+            {
+                "side": "collection_commission",
+                "status": "ok" if rate is not None else "unknown",
+            }
+        )
+        balance = await source.balance() if acceptance and asks else None
+        if balance is not None:
+            report["calls"].append(
+                {
+                    "side": "balance",
+                    "status": "ok" if balance.available is not None else "unavailable",
+                    "reason": balance.reason,
+                    "http_status": balance.http_status,
+                }
+            )
+        now = time.time()
+        estimates.update(
+            (key, match_exit(ask, bids, rate, balance, now=now)) for key, ask in asks.items()
+        )
+        evaluated = [value for value in estimates.values() if value.cashflow is not None]
+        best = max(evaluated, key=lambda value: value.cashflow.profit, default=None)
+        report["exit_model"] = {
+            "seller_rate": str(rate) if rate is not None else None,
+            "zero_commission": zero_commission,
+            "valued_asks": len(evaluated),
+            "positive_estimates": sum(value.cashflow.profit > 0 for value in evaluated),
+            "best": exit_summary(best) if best else None,
+            "blockers_by_ask": dict(
+                Counter(reason for value in estimates.values() for reason in value.blockers)
+            ),
+        }
         report["history"] = {}
         for period in (
             ("seven_days", "fourteen_days", "one_month") if acceptance else ("one_month",)
         ):
             cursor, raw, adds, unit = None, 0, 0, 0
+            bundles, unknown = 0, 0
             terminal = False
             for _ in range(page_budget):
                 page = await read("trade", cursor, period=period)
@@ -140,6 +188,8 @@ async def collect_portals(source, store, collection, page_budget, *, acceptance=
                     break
                 quotes = page.snapshot.quotes
                 raw += page.snapshot.rows
+                bundles += page.snapshot.excluded_bundle_rows
+                unknown += page.snapshot.excluded_unknown_sales
                 adds += store.record("portals", collection, quotes, cursor=None)
                 unit += sum(q.unit_price_verified for q in quotes)
                 terminal = page.terminal
@@ -150,6 +200,8 @@ async def collect_portals(source, store, collection, page_budget, *, acceptance=
                 "observed": raw,
                 "new_unique": adds,
                 "explicit_nonbundle": unit,
+                "bundle_rows_excluded": bundles,
+                "unknown_sale_rows": unknown,
                 "terminal": terminal,
                 "coverage": "PARTIAL" if raw else "NO_DATA",
             }
@@ -166,17 +218,6 @@ async def collect_portals(source, store, collection, page_budget, *, acceptance=
                     "rows": detail.rows,
                 }
             )
-            if detail.status not in {"ok", "empty"}:
-                return
-            balance = await source.balance()
-            report["calls"].append(
-                {
-                    "side": "balance",
-                    "status": "ok" if balance.available is not None else "unavailable",
-                    "reason": balance.reason,
-                    "http_status": balance.http_status,
-                }
-            )
 
     await scan()
     rejections = Counter()
@@ -188,6 +229,8 @@ async def collect_portals(source, store, collection, page_budget, *, acceptance=
             rejections["exact_lot_link_unverified"] += 1
         elif not matches_scope:
             rejections["scope_matched_bid_unavailable"] += 1
+        elif outcome := estimates.get(ask.native_id):
+            rejections[outcome.blockers[0]] += 1
         else:
             rejections["execution_route_unverified"] += 1
     report.update(

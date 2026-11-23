@@ -139,6 +139,34 @@ class PortalsSource:
         follow = str(offset + 20) if ok and not terminal and offset + 20 <= 700 else None
         return Page(result, follow, terminal)
 
+    def scoped_asks(self, collection, traits):
+        return self.adapter.fetch(collection, "ask", now=time.time(), ask_traits=traits)
+
+    def scoped_offers(self, collection, scope, *, limit=50):
+        return self.adapter.fetch(
+            collection,
+            "bid",
+            now=time.time(),
+            bid_scope=scope,
+            book_limit=limit,
+        )
+
+    def zero_commission(self, collection):
+        try:
+            response = self.adapter.read("/collection-offers/collections", {})
+            if response.status != 200 or not isinstance(response.payload, dict):
+                return None
+            rows = response.payload.get("collections")
+            if not isinstance(rows, list):
+                return None
+            selected = [
+                row for row in rows if isinstance(row, dict) and row.get("id") == collection
+            ]
+            value = selected[0].get("zero_commission") if len(selected) == 1 else None
+            return value if type(value) is bool else None
+        except OSError:
+            return None
+
     def detail(self, collection, listing_id):
         result = self.adapter.fetch(collection, "ask", now=time.time(), listing_id=listing_id)
         if result.status == "ok" and (
@@ -266,6 +294,15 @@ class AsyncSource:
 
     async def detail(self, collection, listing):
         return await self._run("detail", collection, listing)
+
+    async def scoped_asks(self, collection, traits):
+        return await self._run("scoped_asks", collection, traits)
+
+    async def scoped_offers(self, collection, scope, *, limit=50):
+        return await self._run("scoped_offers", collection, scope, limit=limit)
+
+    async def zero_commission(self, collection):
+        return await self._run("zero_commission", collection)
 
     async def fees(self, collection):
         return await self._run("fees", collection)

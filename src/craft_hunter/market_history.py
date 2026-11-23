@@ -137,6 +137,12 @@ class SaleStore:
                 rows,
             )
             added = self.db.total_changes - before
+            if market == "portals":
+                self.db.executemany(
+                    "UPDATE completed_sales SET unit_verified=1, traits=? "
+                    "WHERE market=? AND event_id=? AND unit_verified=0",
+                    [(row[9], row[0], row[1]) for row in rows if row[10]],
+                )
             if oldest is not None:
                 self.db.execute(
                     "INSERT INTO sales_replay_generation VALUES(?,?,?) "
