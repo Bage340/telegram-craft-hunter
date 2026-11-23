@@ -217,6 +217,7 @@ async def _continuous_profiles(reader, store, sink, result, *, stop_at, channel,
         hunt, restored = checkpoint_load(store, reader, observer=observer, source_channel=channel)
         result.update(restored)
         result["restored_profiles"] = len(hunt.peers)
+        hunt.probe_missing = result.get("probe_missing", False)
 
     def progress():
         result["active_cohort"] = hunt.summary() | {
@@ -257,6 +258,7 @@ async def _continuous_profiles(reader, store, sink, result, *, stop_at, channel,
                         hunt = ProfileHunt(
                             store, reader, [p for _, p in selected], source_channel=channel
                         )
+                        hunt.probe_missing = result.get("probe_missing", False)
                         result["cohorts_started"] += 1
                     else:
                         for _, peer in selected:
@@ -361,7 +363,9 @@ async def _experiment(
                 raise outcome
 
 
-async def run(config, *, channel, database, seconds=120, continuous=False, resume=False):
+async def run(
+    config, *, channel, database, seconds=120, continuous=False, resume=False, probe_missing=False
+):
     if (
         not config.vault
         or type(seconds) is not int
@@ -369,6 +373,9 @@ async def run(config, *, channel, database, seconds=120, continuous=False, resum
         or channel not in SOURCES
         or type(continuous) is not bool
         or type(resume) is not bool
+        or type(probe_missing) is not bool
+        or probe_missing
+        and not continuous
         or resume
         and not continuous
     ):
@@ -406,6 +413,7 @@ async def run(config, *, channel, database, seconds=120, continuous=False, resum
         resume_supported=continuous,
         continuous=continuous,
         resumed=resume,
+        probe_missing=probe_missing,
         run_id=uuid.uuid4().hex,
         internal_telethon_rpc_count=None,
         raw_handler_is_socket_proof=False,
@@ -490,6 +498,7 @@ def main():
     parser.add_argument("--env", default="data/secure-local/local.env")
     parser.add_argument("--continuous", action="store_true")
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--probe-missing", action="store_true")
     args = parser.parse_args()
     logging.getLogger("telethon").setLevel(logging.CRITICAL)
     logging.getLogger("craft_hunter").setLevel(logging.CRITICAL)
@@ -504,6 +513,7 @@ def main():
                         seconds=args.seconds,
                         continuous=args.continuous,
                         resume=args.resume,
+                        probe_missing=args.probe_missing,
                     )
                 )
             )

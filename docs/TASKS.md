@@ -1,5 +1,19 @@
 # Задачи и критерии приёмки
 
+## Продолжение 23.11 днём — исчезнувшие положительные входы
+
+- [x] Приняты6серий второй когорты:3569.236s controller/3496.130s watch,
+      367explicitRPC/233profile reads/0fresh/0errors, control33 SENT.
+- [x] Optional `--probe-missing`, только continuous;2initial probes/cycle,
+      8/run, independent second read и общий180RPC gate.
+- [x] Missing direct proof не выдан за profile-after; prior pending provenance
+      исправлена RED→GREEN.883tests/Ruff/pip, independent116tests GO.
+- [ ] Принять итог нового600s live trial и отдельно actual missing-probe count.
+- [ ] Главная цель — реальный свежий неизвестный craft, остаётся OPEN.
+
+Последний отчёт: [MISSING_INPUT_REPORT](MISSING_INPUT_REPORT.md). Пока живой trial
+не завершён, core не изменять. Новый API, покупки, ownerDM и торговые сигналы не нужны.
+
 ## Продолжение 23.11 — сохраняемые baselines
 
 - [x] DPAPI checkpoint с привязкой observer/source/DB, пределами размера и проверкой committed snapshots.
@@ -14,8 +28,8 @@
 - [x] Проверен другой публичный cohort с исключением двух прежних владельцев;
       не считать повторный отбор тех же7inputs расширением охвата.
 - [x] Другой cohort:2profiles/3inputs/58restored,120.025s watch/15RPC/0fresh/0errors.
-- [ ] Принять итог отдельного bounded long-watch второй когорты23.11; пока ongoing.
-- [ ] Затем проверить ограниченный direct-after при исчезновении положительного input;
+- [x] Принят итог bounded long-watch второй когорты23.11:6серий/367RPC/0fresh.
+- [x] Реализован ограниченный direct-after при исчезновении положительного input;
       disappearance/burn/смена владельца сами по себе не craft.
 
 Core любого активного опыта не менять до подтверждённого завершения процесса. Старое

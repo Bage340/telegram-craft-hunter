@@ -1,3 +1,14 @@
+# Срез 23.11 днём: проверка исчезновений
+
+Предыдущий long-watch второй когорты завершён:6процессов/367RPC/233profile reads/
+0fresh/0errors, own control33 SENT. Новый optional missing-input probe реализован;
+883tests/Ruff/pip/independent116tests GO.600s live trial с включённым режимом
+запущен12:40:24; окончательный результат принимается отдельно. Core заморожен.
+Сессия и установленный bot wheel сохранены, command listener listening.
+[Актуальный отчёт](MISSING_INPUT_REPORT.md). Главная fresh unknown craft цель OPEN.
+
+---
+
 # Срез 23.11: восстановление наблюдения
 
 Сессия сохранена, новый seed CLI реально выполнил26RPC без повторной авторизации.

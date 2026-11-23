@@ -24,6 +24,7 @@ from .main import client_for
 from .models import Gift, as_dict, entity_username, inspect_gift
 from .owner_policy import assess_owner, observer_is_current, read_observer
 from .owners import normalize_owner
+from .profile_missing import probe_missing
 from .public_scout import SCOUT_APP_ID
 from .storage import Store
 from .transition_hunt import _fresh_path, _write_json
@@ -149,6 +150,9 @@ class ProfileHunt:
         self.failures: Counter = Counter()
         self.owner_statuses: Counter = Counter()
         self._clock, self._wall = time.monotonic, time.time
+        self.probe_missing = False
+        self.missing_attempted = set()
+        self.missing_cycle_calls = 0
 
     def failure(self, source, exc):
         self.failures[f"{source}:{type(exc).__name__}"] += 1
@@ -192,7 +196,7 @@ class ProfileHunt:
         self.counts["owned_unique_observations"] += len(page)
         return page
 
-    async def _confirm(self, actor, before, current):
+    async def _confirm(self, actor, before, current, *, origin="profile_page"):
         key = (actor, current.gift.slug)
         first = self.pending.get(key)
         if first is None or first.gift.fingerprint != current.gift.fingerprint:
@@ -241,7 +245,10 @@ class ProfileHunt:
         owner_status = assess_owner(owner, None, {}, now=verified_at)["status"]
         proof = {
             "ordinary_before": before.evidence(),
-            "profile_first_crafted": first.evidence(),
+            "profile_first_crafted"
+            if origin == "profile_page"
+            else "direct_first_crafted": first.evidence(),
+            "first_crafted_source": origin,
             "direct_verified": direct.evidence(),
             "profile_owner_provenance": {
                 "actor_id": actor,
@@ -290,6 +297,8 @@ class ProfileHunt:
         old = self.entries[actor]
         initial = actor not in self.initialized
         self.counts["disappearances_unknown"] += len(old.keys() - page.keys())
+        if self.probe_missing:
+            await probe_missing(self, actor, page)
         for slug, current in list(page.items()):
             gift = current.gift
             before = old.get(slug)
@@ -333,6 +342,7 @@ class ProfileHunt:
             )
 
     async def cycle(self, *, now=None, wall=None):
+        self.missing_cycle_calls = 0
         self._clock = time.monotonic if now is None else lambda: now
         self._wall = time.time if wall is None else lambda: wall
         for peer in self.peers:
