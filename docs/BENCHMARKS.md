@@ -1,4 +1,9 @@
-**Срез 23.11:** [CONTINUITY_REPORT](CONTINUITY_REPORT.md). Реальный resume
+**Срез 23.11 днём:** вторая когорта завершена:6serial runs/367explicitRPC/
+233profile reads/3496.130s суммарного watch/0fresh/0errors. Это не непрерывный
+полный час. Новый optional missing-input trial принимается отдельно, результаты
+API/control не подменяют craft latency. [Отчёт](MISSING_INPUT_REPORT.md).
+
+**Предыдущий срез 23.11:** [CONTINUITY_REPORT](CONTINUITY_REPORT.md). Реальный resume
 восстановил100наблюдений/2profiles/7inputs. Четыре600s серии завершены252RPC;
 пятая прервана выключением HOME-PC, не полный час. Свежих крафтов0, задержка
 от craft_time и глобальный охват неизвестны. Это результаты отдельного опыта,

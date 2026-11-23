@@ -1,4 +1,9 @@
-**Срез 23.11:** новые защищённые checkpoints, separate-process resume и
+**Срез 23.11 днём:** итог второй длинной когорты принят:6serial runs/367RPC/
+0fresh/0errors, control33 SENT. Optional missing-positive-input verifier добавлен,
+883tests/independent116PASS; реальный trial принимается отдельно.
+[Подробности](MISSING_INPUT_REPORT.md). Главная цель остаётся открытой.
+
+**Предыдущий срез 23.11:** новые защищённые checkpoints, separate-process resume и
 длительные bounded trials описаны в [CONTINUITY_REPORT](CONTINUITY_REPORT.md).
 Публичный seed CLI реально выполнен:22authors/26RPC/7selected positive inputs.
 Свежих неизвестных крафтов по-прежнему0. Старые срезы ниже сохранены как история.

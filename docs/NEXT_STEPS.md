@@ -1,10 +1,14 @@
 **Срез 23.11 днём:** длинная серия второй когорты принята:6запусков/367RPC/0fresh.
 Опциональный missing-input direct verifier реализован,883tests/independent review
-приняты. Сначала окончательно принять600s live trial; само включение опции не
-доказывает фактическую disappearance-positive проверку. Число probes и отрицательные
-результаты сохранять отдельно от fresh count. [Отчёт](MISSING_INPUT_REPORT.md).
+приняты.600s live trial завершён:62RPC/39profile reads/0fresh/0errors,
+missing-positive probes0. Отдельный injected-trigger native API control:2ordinary,
+events0. Это не положительный естественный disappearance-case.
+[Отчёт](MISSING_INPUT_REPORT.md).
 Следующий кандидат при нулевой активности — другая ограниченная публичная когорта
 с измерением новых native-positive inputs/RPC, а не часы тех же IDs под видом recall.
+Она уже отобрана изENчата:24authors/28RPC/2других profiles/22inputs,
+readinessUNKNOWN. Отдельный bounded controller<=1h/600RPC запущен12:54:29;
+принять UUID summaries и PID+creation+heartbeat до изменений активного core.
 
 **Предыдущий срез 23.11:** continuity реализована, отдельный процесс восстановил100наблюдений;
 четыре10min серии дали0fresh, пятая прервана. Новый public seed реально принят,
