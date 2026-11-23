@@ -1,3 +1,8 @@
+**Срез 23.11:** новые защищённые checkpoints, separate-process resume и
+длительные bounded trials описаны в [CONTINUITY_REPORT](CONTINUITY_REPORT.md).
+Публичный seed CLI реально выполнен:22authors/26RPC/7selected positive inputs.
+Свежих неизвестных крафтов по-прежнему0. Старые срезы ниже сохранены как история.
+
 **Обновление22.11:** предыдущий час завершён (3600.048s watch/259RPC/0fresh/0errors); новый bounded active-source час запущен. Детали и ограничения: [NATIVE_INPUT_REPORT](NATIVE_INPUT_REPORT.md). Старые упоминания ongoing ниже — исторический снимок21.11.
 
 # Проведённые испытания

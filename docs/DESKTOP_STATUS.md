@@ -7,8 +7,10 @@ Main199snapshots/bot3ready topics quick_check=ok. После загрузки HO
 
 Ночной long-watch:4полные серии/252RPC/0fresh, затем промежуточный heartbeat9RPC;
 нет final summary. Это interrupted, не часовой PASS. Новый600s resume запущен
-23.11 отдельно:100observations/2profiles/7inputs восстановлены. Окончательный
-результат ещё требуется принять.863tests/Ruff/pip/independent review GO.
+23.11 отдельно:100observations/2profiles/7inputs восстановлены. Принят final
+summary:600.035s watch/63RPC/0fresh. Выборка других авторов принята отдельно:
+2profiles/3inputs/58restored/120.025s watch/15RPC/0fresh. Её bounded long-watch
+запущен отдельно, пока ongoing.863tests/Ruff/pip/independent review GO.
 [Подробный отчёт](CONTINUITY_REPORT.md). Главная цель свежего неизвестного craft OPEN.
 
 ---

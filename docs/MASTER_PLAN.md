@@ -1560,7 +1560,11 @@ Separate-process resume действительно восстановил100на
 Затем4десятиминутные серии завершились252RPC/160profile reads/0fresh; пятая имеет
 только9RPC heartbeat и классифицирована interrupted. Старые данные сохранены.
 23.11 новый воспроизводимый seed CLI прошёл51.281s/26RPC, затем начат новый600s
-resume. Окончательный результат принимается отдельно; core до завершения заморожен.
+resume. Он завершён:600.035s watch/63RPC/40profile reads/0fresh/0errors.
+Сравнение checkpoints:те же2owners/7inputs, не расширение охвата. Следующая
+контрвыборка исключила этих двух публичных авторов:2других profiles/3inputs/
+58restored,120.025s watch/15RPC/0fresh/0errors. Для неё запущен отдельный bounded
+long-watch<=1h/600RPC с SHA256 core gate; итог пока ongoing. Core активных опытов заморожен.
 
 Main199/bot3ready topics и защищённая сессия сохранены, bot listener после загрузки
 восстановлен. Торговых сигналов/ownerDM/финансовых операций0. Главный fresh unknown

@@ -25,12 +25,16 @@ fresh ordinary refresh, duplicate suppression and runner/cancellation paths.
 - [x] Full tests/Ruff/pip/Aislop and independent security/acceptance review.
 - [x] Actual initial trial + same-DB separate-process resume. Report actual reads,
       baseline continuity, fresh count, limitations and preservation.
-- [ ] Update report/master/tasks/private GitHub Issues/PR/CI.
+- [x] Update report/master/tasks/private GitHub Issues/PR/CI.
 
 23.11 evidence:863full tests, final reviewer22scoped PASS, public seed CLI live
 26RPC/51.281s, main199 and3topics preserved. Four long-watch rounds completed,
-fifth interrupted; no full-hour acceptance and0fresh. New600s resume separately
-ongoing. Do not mutate the active core files before verified child completion.
+fifth interrupted; no full-hour acceptance and0fresh. New600s resume completed
+600.035s watch/63RPC/0fresh. Counter-cohort excluded two prior owners, selected
+two others/3inputs;58restored/120.025s watch/15RPC/0fresh. Its separate bounded
+long-watch ongoing (own control31 SENT). PR16 code CI passed; final documentation
+CI/integration tracked in local continuation record. Issues1/6 OPEN with evidence.
+Do not mutate the active core files before verified child completion.
 
 Rulings: no cross-process monotonic inference; restored baselines require a new
 ordinary read before freshness can be accepted. Checkpoint rows inconsistent with
