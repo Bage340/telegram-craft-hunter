@@ -230,12 +230,15 @@ async def paper_demo(identity, store, *, run_key, placeholder=False):
         )
 
 
-async def serve_control(identity, store, seconds):
-    folder = ROOT / "data" / "secure-market"
+async def serve_control(identity, store, seconds, *, data_root=None):
+    root = ROOT / "data" if data_root is None else data_root
+    bot_dir = root / "secure-bot"
+    folder = root / "secure-market"
+    restrict_directory(bot_dir)
     portals = sources(folder, enabled=("portals",))["portals"]
     try:
         with PurchaseCoordinator(
-            BOT_DIR / "paper-purchases.sqlite3", {"portals": PortalsPurchase(portals)}
+            bot_dir / "paper-purchases.sqlite3", {"portals": PortalsPurchase(portals)}
         ) as purchase:
             worker = FlippingWorker(store, folder, purchase)
             return await _serve_control(identity, store, seconds, purchase, worker)
