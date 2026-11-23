@@ -1,0 +1,405 @@
+"""Persistent two-step PAPER approval. The only execution target is SQLite."""
+
+import secrets
+import sqlite3
+from dataclasses import astuple, dataclass
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Protocol
+
+MAX_TTL = 300
+
+
+def money(value, *, positive=False):
+    return (
+        isinstance(value, Decimal) and value.is_finite() and (value > 0 if positive else value >= 0)
+    )
+
+
+@dataclass(frozen=True)
+class Cashflow:
+    buy_all_in: Decimal
+    sell_net: Decimal
+    profit: Decimal
+    roi: Decimal
+    payback: Decimal
+
+
+def cashflow(entry, exit_price, entry_fees, exit_fees, reserve):
+    if not money(entry, positive=True) or not money(exit_price, positive=True):
+        return None
+    if not all(money(value) for value in (entry_fees, exit_fees, reserve)):
+        return None
+    buy_all_in, sell_net = entry + entry_fees, exit_price - exit_fees
+    profit = sell_net - buy_all_in - reserve
+    roi = profit / buy_all_in * 100
+    return Cashflow(buy_all_in, sell_net, profit, roi, 100 + roi)
+
+
+@dataclass(frozen=True)
+class Audience:
+    owner: int
+    bot: int
+    chat: int
+    thread: int
+    message: int
+
+
+@dataclass(frozen=True)
+class Preflight:
+    required: Decimal | None = None
+    available: Decimal | None = None
+    frozen: Decimal | None = None
+    reason: str = ""
+    nonce: str | None = None
+    currency: str | None = None
+
+
+class MarketPurchaseAdapter(Protocol):
+    async def preflight(self, intent, *, now: float) -> Preflight: ...
+
+
+class PortalsPurchase:
+    def __init__(self, source):
+        self.source = source
+
+    async def preflight(self, intent, *, now):
+        if intent["currency"] != "GRAM":
+            return Preflight(reason="currency_mismatch")
+        detail = await self.source.detail(intent["collection"], intent["listing"])
+        if detail.status != "ok":
+            reason = "sold_or_delisted" if detail.status == "empty" else detail.reason
+            return Preflight(reason=reason or "detail_unavailable")
+        if len(detail.quotes) != 1:
+            return Preflight(reason="detail_identity_unverified")
+        quote = detail.quotes[0]
+        if quote.native_id != intent["listing"] or quote.currency != intent["currency"]:
+            return Preflight(reason="identity_or_currency_mismatch")
+        if quote.price != Decimal(intent["price"]):
+            return Preflight(reason="price_changed")
+        if quote.status != "active" or quote.self_owned is not False or quote.unlocked is not True:
+            return Preflight(reason="availability_ownership_or_lock")
+        fees = await self.source.fees(intent["collection"])
+        if fees.status != "ok" or fees.fees.seller_rate is None:
+            return Preflight(reason="fee_evidence_unavailable")
+        # The documented direct internal-balance purchase charges just the ask.
+        # No deposit, withdrawal or offer is part of this entry route.
+        required = quote.price
+        balance = await self.source.balance()
+        if balance.currency != quote.currency or balance.available is None:
+            return Preflight(required=required, reason="balance_unknown")
+        return Preflight(
+            required,
+            balance.available,
+            balance.frozen,
+            "insufficient_balance" if balance.available < required else "",
+        )
+
+
+class PurchaseCoordinator:
+    def __init__(self, path, adapters=None):
+        self.db = sqlite3.connect(path, timeout=10)
+        self.db.row_factory = sqlite3.Row
+        self.adapters = adapters or {}
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS paper_intents(
+                key TEXT PRIMARY KEY, market TEXT, collection TEXT, listing TEXT,
+                currency TEXT, price TEXT, max_total TEXT, owner INTEGER, bot INTEGER,
+                chat INTEGER, thread INTEGER, message INTEGER, expires REAL, demo INTEGER,
+                nonce TEXT, nonce_expires REAL, preview_total TEXT,
+                status TEXT NOT NULL DEFAULT 'OPEN');
+            CREATE TABLE IF NOT EXISTS paper_purchase_ledger(
+                key TEXT PRIMARY KEY, at REAL, day TEXT, owner INTEGER, market TEXT,
+                currency TEXT, amount TEXT, demo INTEGER);
+            CREATE INDEX IF NOT EXISTS paper_purchase_day
+                ON paper_purchase_ledger(owner,currency,day,demo);
+            CREATE TABLE IF NOT EXISTS paper_limits(
+                currency TEXT PRIMARY KEY, per_trade TEXT, daily TEXT);
+            CREATE TABLE IF NOT EXISTS paper_switch(
+                id INTEGER PRIMARY KEY, stopped INTEGER NOT NULL);
+            INSERT OR IGNORE INTO paper_switch VALUES(1,0);
+            CREATE TABLE IF NOT EXISTS paper_card_deliveries(
+                intent TEXT PRIMARY KEY, chat INTEGER NOT NULL, dedupe TEXT NOT NULL,
+                UNIQUE(chat,dedupe));
+            CREATE TABLE IF NOT EXISTS paper_purchase_audit(
+                at REAL NOT NULL, intent TEXT NOT NULL, outcome TEXT NOT NULL);
+        """)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.db.close()
+
+    def configure_limit(self, currency, per_trade, daily):
+        if currency not in {"GRAM", "TON", "TONNEL", "USDT"} or not (
+            money(per_trade, positive=True) and money(daily, positive=True) and per_trade <= daily
+        ):
+            raise ValueError("Invalid PAPER limits")
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO paper_limits VALUES(?,?,?)",
+                (currency, str(per_trade), str(daily)),
+            )
+
+    def emergency_stop(self, stopped):
+        if type(stopped) is not bool:
+            raise ValueError("Invalid stop")
+        with self.db:
+            self.db.execute("UPDATE paper_switch SET stopped=? WHERE id=1", (stopped,))
+            if stopped:
+                self.db.execute("UPDATE paper_intents SET nonce=NULL WHERE status='OPEN'")
+
+    @property
+    def stopped(self):
+        return bool(self.db.execute("SELECT stopped FROM paper_switch WHERE id=1").fetchone()[0])
+
+    def create(
+        self,
+        market,
+        collection,
+        listing,
+        currency,
+        price,
+        max_total,
+        audience,
+        *,
+        expires_at,
+        demo=False,
+        delivery_key=None,
+    ):
+        if (
+            not money(price, positive=True)
+            or not money(max_total, positive=True)
+            or price > max_total
+        ):
+            raise ValueError("Invalid order price bound")
+        if market not in {"portals", "tonnel", "mrkt"} or not all(
+            isinstance(value, str) and 0 < len(value) <= 512
+            for value in (collection, listing, currency)
+        ):
+            raise ValueError("Invalid market or listing")
+        if not (
+            all(type(value) is int for value in astuple(audience))
+            and audience.owner > 0
+            and audience.bot > 0
+            and audience.chat < 0
+            and audience.thread > 0
+            and audience.message >= 0
+            and type(demo) is bool
+            and type(expires_at) in (int, float)
+            and 0 < expires_at < float("inf")
+        ):
+            raise ValueError("Invalid card binding")
+        key = secrets.token_urlsafe(12)
+        with self.db:
+            self.db.execute(
+                "INSERT INTO paper_intents(key,market,collection,listing,currency,price,max_total,"
+                "owner,bot,chat,thread,message,expires,demo) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    key,
+                    market,
+                    collection,
+                    listing,
+                    currency,
+                    str(price),
+                    str(max_total),
+                    *astuple(audience),
+                    expires_at,
+                    demo,
+                ),
+            )
+            if delivery_key is not None:
+                self.db.execute(
+                    "INSERT INTO paper_card_deliveries VALUES(?,?,?)",
+                    (key, audience.chat, delivery_key),
+                )
+        return key
+
+    def delivery_key(self, key, audience):
+        row = self.db.execute(
+            "SELECT dedupe FROM paper_card_deliveries WHERE intent=? AND chat=?",
+            (key, audience.chat),
+        ).fetchone()
+        return row[0] if row else None
+
+    def delivery_intent(self, chat, dedupe):
+        row = self.db.execute(
+            "SELECT intent FROM paper_card_deliveries WHERE chat=? AND dedupe=?",
+            (chat, dedupe),
+        ).fetchone()
+        return row[0] if row else None
+
+    def bind_message(self, key, audience):
+        if type(audience.message) is not int or audience.message <= 0:
+            raise ValueError("Invalid message")
+        with self.db:
+            updated = self.db.execute(
+                "UPDATE paper_intents SET message=? WHERE key=? AND owner=? AND bot=? "
+                "AND chat=? AND thread=? AND message=0 AND status='OPEN'",
+                (audience.message, key, *astuple(audience)[:4]),
+            )
+        return updated.rowcount == 1
+
+    def bound(self, key, audience):
+        return (
+            self.db.execute(
+                "SELECT 1 FROM paper_intents WHERE key=? AND owner=? AND bot=? AND chat=? "
+                "AND thread=? AND message=? AND message>0",
+                (key, *astuple(audience)),
+            ).fetchone()
+            is not None
+        )
+
+    def _intent(self, key, audience, now):
+        row = self.db.execute(
+            "SELECT * FROM paper_intents WHERE key=? AND owner=? AND bot=? AND chat=? "
+            "AND thread=? AND message=? AND message>0 AND status='OPEN' AND expires>?",
+            (key, *astuple(audience), now),
+        ).fetchone()
+        return row
+
+    def _audit(self, key, now, outcome):
+        self.db.execute("INSERT INTO paper_purchase_audit VALUES(?,?,?)", (now, key, outcome))
+
+    async def _preflight(self, row, now):
+        if self.stopped:
+            return Preflight(reason="emergency_stop")
+        if row["demo"]:
+            return Preflight(Decimal(row["price"]), Decimal(row["max_total"]), Decimal(0))
+        adapter = self.adapters.get(row["market"])
+        if adapter is None:
+            return Preflight(reason="manual_only_no_approved_listing_or_balance")
+        try:
+            result = await adapter.preflight(row, now=now)
+        except (OSError, ValueError, KeyError, TypeError, TimeoutError):
+            return Preflight(reason="read_only_preflight_unavailable")
+        if result.reason:
+            return result
+        if (
+            not money(result.required, positive=True)
+            or not money(result.available)
+            or not money(result.frozen)
+            or result.required > result.available
+            or result.required > Decimal(row["max_total"])
+        ):
+            return Preflight(reason="cost_or_balance_invalid")
+        return result
+
+    async def preview(self, key, audience, *, now, clock=None):
+        row = self._intent(key, audience, now)
+        if row is None:
+            return None
+        result = await self._preflight(row, now)
+        fresh = now if clock is None else clock()
+        if result.reason or (
+            not row["demo"]
+            and not self._within_limits(
+                row, result.required, datetime.fromtimestamp(fresh, UTC).date().isoformat()
+            )
+        ):
+            reason = result.reason or "paper_limit"
+            with self.db:
+                self._audit(key, fresh, reason)
+            return Preflight(reason=reason)
+        nonce = secrets.token_urlsafe(9)
+        with self.db:
+            changed = self.db.execute(
+                "UPDATE paper_intents SET nonce=?,nonce_expires=?,preview_total=? "
+                "WHERE key=? AND status='OPEN' AND expires>? AND "
+                "IFNULL(nonce,'')=IFNULL(?,'') AND NOT "
+                "(SELECT stopped FROM paper_switch WHERE id=1)",
+                (
+                    nonce,
+                    min(row["expires"], fresh + 60),
+                    str(result.required),
+                    key,
+                    fresh,
+                    row["nonce"],
+                ),
+            ).rowcount
+            if changed:
+                self._audit(key, fresh, "preview")
+        if not changed:
+            return Preflight(reason="preview_superseded_or_expired")
+        return Preflight(
+            result.required,
+            result.available,
+            result.frozen,
+            nonce=nonce,
+            currency=row["currency"],
+        )
+
+    async def confirm(self, key, nonce, audience, *, now, clock=None):
+        row = self._intent(key, audience, now)
+        if row is None or not nonce or row["nonce"] != nonce or row["nonce_expires"] <= now:
+            return "rejected"
+        result = await self._preflight(row, now)
+        fresh = now if clock is None else clock()
+        self.db.execute("BEGIN IMMEDIATE")
+        with self.db:
+            current = self._intent(key, audience, fresh)
+            if (
+                current is None
+                or current["nonce"] != nonce
+                or current["nonce_expires"] <= fresh
+                or self.stopped
+            ):
+                return "rejected"
+            self.db.execute("UPDATE paper_intents SET nonce=NULL WHERE key=?", (key,))
+            if result.reason:
+                self._audit(key, fresh, result.reason)
+                return result.reason
+            if result.required != Decimal(row["preview_total"]):
+                self._audit(key, fresh, "total_changed")
+                return "total_changed"
+            return self._commit(row, result.required, fresh)
+
+    def _commit(self, row, required, now):
+        day = datetime.fromtimestamp(now, UTC).date().isoformat()
+        if not row["demo"] and not self._within_limits(row, required, day):
+            self._audit(row["key"], now, "paper_limit")
+            return "paper_limit"
+        self.db.execute(
+            "INSERT INTO paper_purchase_ledger VALUES(?,?,?,?,?,?,?,?)",
+            (
+                row["key"],
+                now,
+                day,
+                row["owner"],
+                row["market"],
+                row["currency"],
+                str(required),
+                row["demo"],
+            ),
+        )
+        status = "PAPER_DEMO" if row["demo"] else "PAPER"
+        self.db.execute("UPDATE paper_intents SET status=? WHERE key=?", (status, row["key"]))
+        self._audit(row["key"], now, status)
+        return status
+
+    def _within_limits(self, row, required, day):
+        limits = self.db.execute(
+            "SELECT per_trade,daily FROM paper_limits WHERE currency=?", (row["currency"],)
+        ).fetchone()
+        if not limits or required > Decimal(limits["per_trade"]):
+            return False
+        spent = sum(
+            (
+                Decimal(entry[0])
+                for entry in self.db.execute(
+                    "SELECT amount FROM paper_purchase_ledger WHERE owner=? AND currency=? "
+                    "AND day=? AND demo=0",
+                    (row["owner"], row["currency"], day),
+                )
+            ),
+            Decimal(0),
+        )
+        return spent + required <= Decimal(limits["daily"])
+
+    def ledger(self):
+        row = self.db.execute(
+            "SELECT count(*) FILTER (WHERE demo=0), count(*) FILTER (WHERE demo=1) "
+            "FROM paper_purchase_ledger"
+        ).fetchone()
+        return tuple(row)

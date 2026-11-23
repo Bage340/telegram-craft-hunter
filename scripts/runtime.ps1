@@ -55,7 +55,7 @@ switch ($Action) {
     'market' {
         Push-Location $run
         try {
-            & $python -m craft_hunter.paper_live
+            & $python -m craft_hunter.flipping_scan
             if ($LASTEXITCODE -ne 0) { throw 'Read-only market diagnostic failed; see local sanitized result' }
         } finally { Pop-Location }
     }

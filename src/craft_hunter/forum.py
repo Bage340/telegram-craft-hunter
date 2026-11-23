@@ -347,6 +347,23 @@ class ForumRouter:
             raise ForumError("craft_ineligible")
         return await self._send(purpose, text, dedupe_key, craft=craft)
 
+    def flipping_thread(self):
+        row = self._topic("flipping")
+        if row is None or row["status"] != "ready":
+            raise ForumError("verified_topic_required")
+        return row["thread_id"]
+
+    async def send_photo(self, caption, photo, markup, dedupe_key):
+        if (
+            not isinstance(caption, str)
+            or not caption.strip()
+            or len(caption.encode("utf-16-le")) > 2048
+            or not isinstance(photo, bytes)
+            or not photo
+        ):
+            raise ForumError("invalid_photo_card")
+        return await self._send("flipping", caption, dedupe_key, photo=photo, markup=markup)
+
     def _craft_allowed(self, craft):
         return (
             isinstance(craft, CraftEligibility)
@@ -379,6 +396,8 @@ class ForumRouter:
         *,
         craft: CraftEligibility | None = None,
         diagnostic=False,
+        photo=None,
+        markup=None,
     ) -> DeliveryResult:
         row = self._topic(purpose)
         if row is None or row["status"] != "ready":
@@ -387,7 +406,10 @@ class ForumRouter:
             raise ForumError("invalid_message")
         if not isinstance(dedupe_key, str) or not dedupe_key.strip() or len(dedupe_key) > 200:
             raise ForumError("invalid_dedupe_key")
-        content_hash = hashlib.sha256(text.encode()).hexdigest()
+        hash_input = text.encode()
+        if photo is not None:
+            hash_input += photo + repr(markup).encode()
+        content_hash = hashlib.sha256(hash_input).hexdigest()
         existing = self._existing_delivery(dedupe_key, purpose, content_hash)
         if existing:
             return existing
@@ -412,7 +434,9 @@ class ForumRouter:
         guard = (
             (lambda: self._craft_allowed(craft)) if purpose == "craft" and not diagnostic else None
         )
-        delivery = await self._send_claimed(row["thread_id"], text, guard=guard)
+        delivery = await self._send_claimed(
+            row["thread_id"], text, guard=guard, photo=photo, markup=markup
+        )
         with self.store.db:
             self.store.db.execute(
                 "UPDATE forum_notifications SET status=?,message_id=?,error=? "
@@ -421,7 +445,15 @@ class ForumRouter:
             )
         return delivery
 
-    async def _send_claimed(self, thread_id: int, text: str, *, guard=None) -> DeliveryResult:
+    async def _send_claimed(
+        self,
+        thread_id: int,
+        text: str,
+        *,
+        guard=None,
+        photo=None,
+        markup=None,
+    ) -> DeliveryResult:
         try:
             parameters = {
                 "chat_id": self.chat_id,
@@ -429,7 +461,12 @@ class ForumRouter:
                 "text": text,
                 "link_preview_options": {"is_disabled": True},
             }
-            if guard is None:
+            if photo is not None:
+                parameters.pop("text")
+                parameters.pop("link_preview_options")
+                parameters.update(caption=text, photo=photo, reply_markup=markup)
+                response = await self.transport.call("sendPhoto", parameters)
+            elif guard is None:
                 response = await self.transport.call("sendMessage", parameters)
             else:
                 dispatch = getattr(self.transport, "call_guarded", None)
@@ -443,6 +480,7 @@ class ForumRouter:
                 and isinstance(result.get("chat"), dict)
                 and result["chat"].get("id") == self.chat_id
                 and result.get("message_thread_id") == thread_id
+                and (photo is None or bool(result.get("photo")))
             ):
                 return DeliveryResult("sent", result["message_id"])
         except DispatchGuardRejected:

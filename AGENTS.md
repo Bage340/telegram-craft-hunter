@@ -1,7 +1,7 @@
 # Craft Hunter: project rules
 
-- Current user priority17.11: fresh craft hunting and only verified free human owners.
-- Active flipping development is paused; preserve its existing modules and runtime data.
+- Current user priority v1.5 (23.11): PAPER flipping across Portals, Tonnel and MRKT.
+- Craft hunting is paused. Preserve its modules, protected session and runtime data.
 - Never label historical crafted or first_seen as a fresh unknown craft. MRKT browser
   access is DOM-only; no auth-token extraction or standalone closed-API calls.
 
@@ -16,6 +16,7 @@
 - Secrets, .env, sessions, vaults, databases, raw owner responses and logs stay local.
 - Tests: pytest, Ruff check/format, pip check; real API checks bounded and read-only.
 - Dedicated bot: @Craft_Hunter_bot only. Never import another project's bot token.
-- Financial operations require separate explicit permission. Replay/current state
+- v1.5 permits only read-only market requests and local PAPER records. Financial writes are disabled.
+- Any future financial operations require separate explicit permission. Replay/current state
   does not prove a new craft, contactable owner, executable profit or global recall.
 - Read docs/TASKS.md and the latest STAGE_13_COMPLETION.md before continuing.

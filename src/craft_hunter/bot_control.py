@@ -8,6 +8,7 @@ import time
 from typing import Protocol
 
 from .dedicated_bot import BotIdentity
+from .flipping_cards import callback_data, handle_callback
 from .forum import ForumSettings, ForumTransport
 from .storage import Store
 
@@ -28,9 +29,13 @@ class ControlPanel:
         identity: BotIdentity,
         *,
         group_connector=None,
+        purchase=None,
+        flipping=None,
     ):
         self.store, self.transport, self.identity = store, transport, identity
         self.group_connector = group_connector
+        self.purchase = purchase
+        self.flipping = flipping
         self.bot_id = int(identity.token.split(":")[0])
         self.offset_key = f"dedicated_control_offset:{self.bot_id}"
         self.store.db.executescript("""
@@ -79,7 +84,7 @@ class ControlPanel:
             self._state("poll_interval_seconds", seconds)
         return self.settings()
 
-    def _authorized(self, message: object, user: object) -> bool:
+    def _authorized(self, message: object, user: object, *, purpose="control") -> bool:
         if not isinstance(message, dict) or not isinstance(user, dict):
             return False
         if type(user.get("id")) is not int or user["id"] != self.identity.owner_id:
@@ -111,8 +116,8 @@ class ControlPanel:
         return (
             self.store.db.execute(
                 "SELECT 1 FROM forum_topics WHERE chat_id=? AND thread_id=? "
-                "AND purpose='control' AND status='ready'",
-                (chat["id"], message["message_thread_id"]),
+                "AND purpose=? AND status='ready'",
+                (chat["id"], message["message_thread_id"], purpose),
             ).fetchone()
             is not None
         )
@@ -135,8 +140,16 @@ class ControlPanel:
             data = callback.get("data")
             if not isinstance(data, str):
                 return None
+            if self.flipping is not None:
+                flip = re.fullmatch(
+                    r"control:flip:([1-9][0-9]{0,9}):(portals|tonnel|mrkt|enabled|stop|resume)",
+                    data,
+                )
+                if flip:
+                    return message, callback, (int(flip[1]), flip[2])
             match = re.fullmatch(
-                r"control:(?:poll:([1-9][0-9]*):(30|60|120)|status:[1-9][0-9]*)", data
+                r"control:(?:poll:([1-9][0-9]{0,9}):(30|60|120|300)|status:[1-9][0-9]*)",
+                data,
             )
             if not match:
                 return None
@@ -210,22 +223,29 @@ class ControlPanel:
         if not message_id and previous.get("status") == "uncertain":
             return "uncertain"
         settings = self.settings()
+        periods = (30, 60, 120, 300) if self.flipping is not None else (30, 60, 120)
         buttons = [
             {"text": f"{seconds} с", "callback_data": f"control:poll:{settings.version}:{seconds}"}
-            for seconds in (30, 60, 120)
+            for seconds in periods
         ]
+        status_text, extra_rows = (
+            self.flipping.panel()
+            if self.flipping is not None
+            else ("Мониторинг крафтов и флиппинга: только наблюдение.", [])
+        )
         parameters = {
             "chat_id": message["chat"]["id"],
             "text": (
                 "⚙️ Craft Hunter\n"
                 f"Интервал полного цикла: {settings.poll_interval_seconds:g} с (минимум 30).\n"
                 f"Настройки v{settings.version}. Изменения доступны только владельцу.\n"
-                "Мониторинг крафтов и флиппинга: только наблюдение, без покупок и офферов."
+                + status_text
             ),
             "reply_markup": {
                 "inline_keyboard": [
                     buttons,
                     [{"text": "Статус", "callback_data": f"control:status:{settings.version}"}],
+                    *extra_rows,
                 ]
             },
         }
@@ -255,6 +275,12 @@ class ControlPanel:
     async def process_update(self, update: dict) -> str:
         if not isinstance(update, dict) or type(update.get("update_id")) is not int:
             return "ignored"
+        paper = callback_data(update) if self.purchase is not None else None
+        if paper:
+            try:
+                return await handle_callback(self, self.purchase, update, paper)
+            except (ValueError, OSError):
+                return "paper_ui_uncertain"
         group = self._group_request(update)
         request = self._request(update)
         if request is None and group is None:
@@ -299,7 +325,11 @@ class ControlPanel:
             await self.transport.verify_identity()
             if change:
                 try:
-                    self.set_poll_interval(change[1], expected_version=change[0])
+                    if isinstance(change[1], str):
+                        if not self.flipping.update(*change):
+                            raise ControlError("settings_conflict")
+                    else:
+                        self.set_poll_interval(change[1], expected_version=change[0])
                 except ControlError:
                     status = "stale"
             if status != "stale":

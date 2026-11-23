@@ -1,0 +1,305 @@
+"""Bounded, read-only v1.5 market adapters."""
+
+import asyncio
+import json
+import sqlite3
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, build_opener
+
+from dotenv import dotenv_values
+
+from .bot_api import NoRedirect
+from .browser_market import BrowserGet
+from .instance import InstanceLock
+from .market_credentials import load_key
+from .markets import HttpResponse, MarketSnapshot, PortalsAdapter, retry_time
+from .tonnel_market import EVENTS_URL, TonnelEventAdapter
+
+DEFAULT_COLLECTION = "6d216503-7294-4204-aece-ac11534640a4"
+
+
+@dataclass(frozen=True)
+class Capabilities:
+    market: str
+    status: str
+    currency: str
+    asks: bool = False
+    detail: bool = False
+    bids: bool = False
+    history: bool = False
+    photo_field: bool = False
+    exact_links: bool = False
+    balance: bool = False
+    fees_verified: bool = False
+    buy_supported: bool = False
+    reason: str = ""
+
+
+PORTALS = Capabilities(
+    "portals",
+    "READ_ONLY",
+    "GRAM",
+    asks=True,
+    detail=True,
+    bids=True,
+    history=True,
+    photo_field=True,
+    balance=False,
+    reason="base_fee_only; exact_lot_link_unverified",
+)
+TONNEL = Capabilities(
+    "tonnel",
+    "HISTORY_ONLY",
+    "TON / TONNEL / USDT",
+    history=True,
+    reason="current_snapshot_unverified; official_market_ui_403",
+)
+MRKT = Capabilities(
+    "mrkt",
+    "ACCESS_BLOCKED",
+    "unknown",
+    reason="NO_APPROVED_API / UI_EMPTY",
+)
+
+
+@dataclass(frozen=True)
+class Page:
+    snapshot: MarketSnapshot
+    next_cursor: str | None
+    terminal: bool
+
+
+@dataclass(frozen=True)
+class Balance:
+    currency: str
+    available: Decimal | None = None
+    frozen: Decimal | None = None
+    reason: str = ""
+
+
+class PortalsPacedGet:
+    """One on-disk gate for both Portals aliases, held over the actual request."""
+
+    def __init__(self, get, path, *, clock=time.time, sleep=time.sleep):
+        self.get, self.path, self.clock, self.sleep = get, Path(path), clock, sleep
+
+    def __call__(self, url, *, params, headers):
+        with InstanceLock(str(self.path) + ".lock"), closing(sqlite3.connect(self.path)) as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS pacing"
+                "(id INTEGER PRIMARY KEY, until REAL, status INTEGER)"
+            )
+            row = db.execute("SELECT until,status FROM pacing WHERE id=1").fetchone()
+            if row and row[0] > self.clock():
+                if row[1]:
+                    return HttpResponse(row[1], None, {"Retry-After": str(row[0] - self.clock())})
+                self.sleep(row[0] - self.clock())
+            # Leave a cooldown across an unexpected process exit during dispatch.
+            self._save(db, self.clock() + 60, 429)
+            response = None
+            try:
+                response = self.get(url, params=params, headers=headers)
+                return response
+            finally:
+                now = self.clock()
+                status = response.status if response is not None else 0
+                if status == 429:
+                    self._save(db, retry_time(response.headers, now), status)
+                elif status in {401, 403}:
+                    self._save(db, now + 300, status)
+                else:
+                    self._save(db, now + 1.5, 0)
+
+    @staticmethod
+    def _save(db, until, status):
+        with db:
+            db.execute("INSERT OR REPLACE INTO pacing VALUES(1,?,?)", (until, status))
+
+
+class PortalsSource:
+    capabilities = PORTALS
+
+    def __init__(self, adapter):
+        self.adapter = adapter
+
+    def page(self, collection, side, cursor=None, *, period=None):
+        offset = int(cursor or 0)
+        result = self.adapter.fetch(collection, side, now=time.time(), offset=offset, period=period)
+        ok = result.status in {"ok", "empty"}
+        terminal = ok and result.rows < 20
+        follow = str(offset + 20) if ok and not terminal and offset + 20 <= 700 else None
+        return Page(result, follow, terminal)
+
+    def detail(self, collection, listing_id):
+        result = self.adapter.fetch(collection, "ask", now=time.time(), listing_id=listing_id)
+        if result.status == "ok" and (
+            len(result.quotes) != 1 or result.quotes[0].native_id != listing_id
+        ):
+            return MarketSnapshot("portals", "unavailable", reason="detail_identity_mismatch")
+        return result
+
+    def fees(self, collection):
+        return self.adapter.fetch(collection, "config", now=time.time())
+
+    def balance(self):
+        try:
+            response = self.adapter.read("/users/wallets/", {})
+            if response.status != 200:
+                return Balance("GRAM", reason=f"http_{response.status}")
+            values = [response.payload[key] for key in ("balance", "frozen_funds")]
+            if not all(isinstance(v, str) for v in values):
+                raise ValueError("Wallet amounts must be decimal strings")
+            available, frozen = map(Decimal, values)
+            if any(not v.is_finite() or v < 0 for v in (available, frozen)):
+                raise ValueError("Invalid wallet amount")
+            return Balance("GRAM", available, frozen)
+        except (OSError, KeyError, TypeError, InvalidOperation, ValueError):
+            return Balance("GRAM", reason="wallet_unavailable")
+
+
+def tonnel_get(url, *, params, headers):
+    if (
+        url != EVENTS_URL
+        or headers
+        or set(params) - {"types", "limit", "after"}
+        or params.get("types") != "sale.completed"
+        or not 1 <= int(params.get("limit", 0)) <= 500
+        or not isinstance(params.get("after", ""), str)
+        or len(params.get("after", "")) > 512
+    ):
+        raise ValueError("Unexpected Tonnel replay request")
+    request = Request(url + "?" + urlencode(params), method="GET")
+    try:
+        with build_opener(NoRedirect()).open(request, timeout=15) as response:
+            raw = response.read(2_097_153)
+            if len(raw) > 2_097_152:
+                raise OSError("Tonnel response exceeds limit")
+            try:
+                payload = json.loads(raw, parse_float=Decimal)
+            except (ValueError, UnicodeError):
+                payload = None
+            return HttpResponse(response.status, payload, dict(response.headers))
+    except HTTPError as exc:
+        return HttpResponse(exc.code, None, dict(exc.headers))
+
+
+class UnavailableSource:
+    def __init__(self, capabilities):
+        self.capabilities = capabilities
+
+    def unavailable(self):
+        return MarketSnapshot(
+            self.capabilities.market, "unavailable", reason=self.capabilities.reason
+        )
+
+    def page(self, collection, side, cursor=None, *, period=None):
+        return Page(self.unavailable(), None, False)
+
+    def detail(self, collection, listing_id):
+        return self.unavailable()
+
+    def fees(self, collection):
+        return self.unavailable()
+
+    def balance(self):
+        return Balance(self.capabilities.currency, reason=self.capabilities.reason)
+
+
+class TonnelSource(UnavailableSource):
+    def __init__(self, get=tonnel_get):
+        super().__init__(TONNEL)
+        self.get = get
+
+    def page(self, collection, side, cursor=None, *, period=None):
+        if side != "trade":
+            return super().page(collection, side, cursor, period=period)
+        adapter = TonnelEventAdapter(
+            self.get,
+            limit=500,
+            after=cursor,
+            all_collections=collection == "*",
+            retain_future=True,
+        )
+        snapshot = adapter.fetch(collection, side, now=time.time())
+        terminal = snapshot.status in {"ok", "empty"} and snapshot.rows < adapter.limit
+        return Page(snapshot, adapter.next_after, terminal)
+
+
+class AsyncSource:
+    """A single owner thread per synchronous source, including Chrome teardown."""
+
+    def __init__(self, capabilities, factory):
+        self.capabilities, self.factory = capabilities, factory
+        self.thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix=capabilities.market)
+        self.source = None
+
+    def _call(self, method, args, kwargs):
+        if self.source is None:
+            self.source = self.factory()
+        return getattr(self.source, method)(*args, **kwargs)
+
+    async def _run(self, method, *args, **kwargs):
+        return await asyncio.get_running_loop().run_in_executor(
+            self.thread, self._call, method, args, kwargs
+        )
+
+    async def page(self, collection, side, cursor=None, *, period=None):
+        return await self._run("page", collection, side, cursor, period=period)
+
+    async def detail(self, collection, listing):
+        return await self._run("detail", collection, listing)
+
+    async def fees(self, collection):
+        return await self._run("fees", collection)
+
+    async def balance(self):
+        return await self._run("balance")
+
+    async def close(self):
+        try:
+
+            def close_source():
+                close = getattr(self.source, "close", None)
+                if close:
+                    close()
+
+            await asyncio.get_running_loop().run_in_executor(self.thread, close_source)
+        finally:
+            self.thread.shutdown(wait=False, cancel_futures=True)
+
+
+class LocalPortals(PortalsSource):
+    def __init__(self, folder):
+        settings = dotenv_values(folder / "market.env")
+        owner = int(settings["PORTALS_OWNER_ID"])
+        token = load_key(settings["PORTALS_KEY_VAULT"], owner_id=owner).token
+        self.browser = BrowserGet()
+        self.browser.__enter__()
+        super().__init__(
+            PortalsAdapter(
+                PortalsPacedGet(self.browser, folder / "v15-portals-gate.sqlite3"),
+                partner_key=token,
+            )
+        )
+
+    def close(self):
+        self.browser.__exit__(None, None, None)
+
+
+def sources(folder, *, enabled=("portals", "tonnel", "mrkt")):
+    return {
+        caps.market: AsyncSource(caps, factory)
+        for caps, factory in (
+            (PORTALS, lambda: LocalPortals(folder)),
+            (TONNEL, TonnelSource),
+            (MRKT, lambda: UnavailableSource(MRKT)),
+        )
+        if caps.market in enabled
+    }

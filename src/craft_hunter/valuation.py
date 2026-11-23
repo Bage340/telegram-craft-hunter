@@ -339,6 +339,7 @@ class MarketEvidence:
     costs_complete: bool = False
     fx_verified: bool = False
     transfer_verified: bool = False
+    entry_fees: Decimal | None = None
     material_attributes_match: bool = False
 
 
@@ -426,6 +427,8 @@ def _market_errors(
     gift: GiftTraits, m: MarketEvidence, p: ValuationPolicy, now: float
 ) -> list[str]:
     amounts = (m.conservative_sale, m.acquisition_cost, m.total_fees, m.risk_reserve)
+    if m.entry_fees is not None:
+        amounts += (m.entry_fees,)
     counts = (m.recent_sales, m.comparable_sales, m.active_bids)
     if (
         any(not isinstance(v, Decimal) or not v.is_finite() or v < 0 for v in amounts)
@@ -496,7 +499,9 @@ def score_opportunity(
         return ValuationResult("NEEDS_REVIEW", None, tuple(errors), features)
     cost = market.acquisition_cost + market.total_fees + market.risk_reserve
     profit = market.conservative_sale - cost
-    roi = profit / cost
+    # Legacy external valuations did not provide separate entry/exit allocations.
+    denominator = cost if market.entry_fees is None else market.acquisition_cost + market.entry_fees
+    roi = profit / denominator
     notes = ("ESTIMATED_EXIT_FROM_TRADES",) if market.exit_kind == "TRADE" else ()
     for threshold in policy.tiers:
         failures = tuple(

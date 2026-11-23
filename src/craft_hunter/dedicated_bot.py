@@ -4,6 +4,7 @@ import asyncio
 import http.client
 import json
 import re
+import secrets
 import time
 import urllib.error
 import urllib.parse
@@ -71,12 +72,26 @@ def extract_creation_token(messages, username, *, since):
 
 
 def validate_destination(identity, method, parameters):
-    if method in {"getChat", "getChatMember", "sendMessage", "editMessageText", "createForumTopic"}:
+    if method in {
+        "getChat",
+        "getChatMember",
+        "sendMessage",
+        "editMessageText",
+        "createForumTopic",
+        "sendPhoto",
+        "editMessageCaption",
+    }:
         chat = parameters.get("chat_id")
         if type(chat) is not int or chat not in {identity.owner_id, identity.approved_chat_id}:
             raise ValueError("Destination is not explicitly pinned to this project")
         if method == "createForumTopic" and chat != identity.approved_chat_id:
             raise ValueError("Forum group must be explicitly approved")
+    if method in {"sendPhoto", "editMessageCaption"} and (
+        parameters.get("chat_id") != identity.approved_chat_id
+        or type(parameters.get("message_thread_id")) is not int
+        or parameters["message_thread_id"] <= 0
+    ):
+        raise ValueError("A verified flipping topic is required")
     if method == "getChatMember" and parameters.get("user_id") not in {
         identity.owner_id,
         int(identity.token.split(":")[0]),
@@ -103,6 +118,36 @@ def _check_dispatch_guard(guard):
         raise DispatchGuardRejected("dispatch_guard_rejected")
 
 
+def _photo_body(parameters):
+    allowed = {"chat_id", "message_thread_id", "caption", "photo", "reply_markup"}
+    if parameters.keys() - allowed:
+        raise BotTransportError("unexpected_photo_parameter")
+    photo = parameters.get("photo")
+    if not isinstance(photo, bytes) or not 0 < len(photo) <= 5_000_000:
+        raise BotTransportError("invalid_photo")
+    if photo.startswith(b"\x89PNG\r\n\x1a\n"):
+        extension, mime = "png", "image/png"
+    elif photo.startswith(b"\xff\xd8\xff"):
+        extension, mime = "jpg", "image/jpeg"
+    else:
+        raise BotTransportError("invalid_photo")
+    boundary = "craft-hunter-" + secrets.token_hex(20)
+    items = []
+    for key, value in parameters.items():
+        if key == "photo":
+            header = (
+                f'Content-Disposition: form-data; name="photo"; filename="gift.{extension}"\r\n'
+                f"Content-Type: {mime}"
+            )
+            data = value
+        else:
+            header = f'Content-Disposition: form-data; name="{key}"'
+            data = (json.dumps(value) if isinstance(value, dict) else str(value)).encode()
+        items.extend((f"--{boundary}\r\n{header}\r\n\r\n".encode(), data, b"\r\n"))
+    items.append(f"--{boundary}--\r\n".encode())
+    return b"".join(items), {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+
+
 class DedicatedBotTransport:
     METHODS = {
         "getMe",
@@ -110,6 +155,8 @@ class DedicatedBotTransport:
         "getChatMember",
         "sendMessage",
         "editMessageText",
+        "sendPhoto",
+        "editMessageCaption",
         "createForumTopic",
         "getUpdates",
         "answerCallbackQuery",
@@ -124,12 +171,21 @@ class DedicatedBotTransport:
         self.gate = "dedicated_bot_until:" + identity.token.split(":")[0]
 
     def _request(self, method, parameters):
-        body = urllib.parse.urlencode(
-            {k: json.dumps(v) if isinstance(v, (dict, list)) else v for k, v in parameters.items()}
-        ).encode()
+        headers = {}
+        if method == "sendPhoto":
+            body, headers = _photo_body(parameters)
+        else:
+            body = urllib.parse.urlencode(
+                {
+                    k: json.dumps(v) if isinstance(v, (dict, list)) else v
+                    for k, v in parameters.items()
+                    if method != "editMessageCaption" or k != "message_thread_id"
+                }
+            ).encode()
         request = urllib.request.Request(
             "https://api.telegram.org/bot" + self.identity.token + "/" + method,
             data=body,
+            headers=headers,
             method="POST",
         )
         opener = urllib.request.build_opener(NoRedirect())
@@ -171,6 +227,17 @@ class DedicatedBotTransport:
         if method not in self.METHODS:
             raise BotTransportError("dedicated_identity_verification_required")
         validate_destination(self.identity, method, parameters)
+        if method in {"sendPhoto", "editMessageCaption"}:
+            topic = self.store.db.execute(
+                "SELECT 1 FROM forum_topics WHERE chat_id=? AND thread_id=? "
+                "AND purpose='flipping' AND status='ready'",
+                (parameters["chat_id"], parameters["message_thread_id"]),
+            ).fetchone()
+            if not topic:
+                raise BotTransportError("verified_flipping_topic_required")
+            caption = parameters.get("caption")
+            if not isinstance(caption, str) or len(caption.encode("utf-16-le")) > 2048:
+                raise BotTransportError("invalid_photo_caption")
         if method == "getUpdates":
             hold = parameters.get("timeout", 0)
             if type(hold) is not int or not 0 <= hold <= 30:

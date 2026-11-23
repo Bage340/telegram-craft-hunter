@@ -18,7 +18,7 @@ def test_read_allowlist_rejects_private_wallet_and_write_routes_even_as_get():
 
     for path in (
         "/partners/nfts/withdraw",
-        "/partners/users/wallets/",
+        "/api/users/wallets/",
         "/partners/arena/state",
         "/partners/../api/partner/key",
         "/partners/nfts/fixture/list",

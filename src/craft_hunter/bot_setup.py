@@ -20,10 +20,14 @@ from .dedicated_bot import (
     DedicatedBotTransport,
     extract_creation_token,
 )
+from .flipping_cards import deliver, demo_quote
+from .flipping_sources import sources
+from .flipping_worker import FlippingWorker
 from .forum import ForumRouter
 from .instance import InstanceLock
 from .main import client_for
 from .paths import project_root
+from .purchase import PortalsPurchase, PurchaseCoordinator
 from .storage import Store
 from .vault import load_vault, restrict_directory, save_vault
 
@@ -204,7 +208,42 @@ async def setup_forum(identity, store, chat_id):
     return {"topics": topics, "tests": messages}
 
 
+async def paper_demo(identity, store, *, run_key, placeholder=False):
+    transport = DedicatedBotTransport(identity, store)
+    bot_id = await transport.verify_identity()
+    router = ForumRouter(
+        store,
+        transport,
+        approved_chat_id=identity.approved_chat_id,
+        owner_user_id=identity.owner_id,
+        bot_user_id=bot_id,
+    )
+    with PurchaseCoordinator(BOT_DIR / "paper-purchases.sqlite3") as coordinator:
+        return await deliver(
+            router,
+            coordinator,
+            demo_quote(),
+            (),
+            demo=True,
+            dedupe_key="v15-demo:" + run_key,
+            placeholder=placeholder,
+        )
+
+
 async def serve_control(identity, store, seconds):
+    folder = ROOT / "data" / "secure-market"
+    portals = sources(folder, enabled=("portals",))["portals"]
+    try:
+        with PurchaseCoordinator(
+            BOT_DIR / "paper-purchases.sqlite3", {"portals": PortalsPurchase(portals)}
+        ) as purchase:
+            worker = FlippingWorker(store, folder, purchase)
+            return await _serve_control(identity, store, seconds, purchase, worker)
+    finally:
+        await portals.close()
+
+
+async def _serve_control(identity, store, seconds, purchase, worker):
     if type(seconds) not in {int, float} or not math.isfinite(seconds) or seconds <= 0:
         raise ControlError("bounded_positive_duration_required")
     transport = DedicatedBotTransport(identity, store)
@@ -215,7 +254,23 @@ async def serve_control(identity, store, seconds):
         transport.identity = panel.identity
         (BOT_DIR / "forum-result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
 
-    panel = ControlPanel(store, transport, identity, group_connector=connect_group)
+    panel = ControlPanel(
+        store,
+        transport,
+        identity,
+        group_connector=connect_group,
+        purchase=purchase,
+        flipping=worker,
+    )
+    scanning = asyncio.create_task(worker.serve(lambda: panel.settings().poll_interval_seconds))
+    try:
+        return await _listen(panel, transport, store, seconds)
+    finally:
+        scanning.cancel()
+        await asyncio.gather(scanning, return_exceptions=True)
+
+
+async def _listen(panel, transport, store, seconds):
     deadline, counts = time.monotonic() + seconds, {}
     while time.monotonic() < deadline:
         store.set_state("control_listener_health", {"status": "listening", "at": time.time()})
@@ -248,6 +303,9 @@ def main():
     imp = sub.add_parser("import")
     imp.add_argument("--consent-botfather-read", action="store_true")
     sub.add_parser("test-self")
+    demo = sub.add_parser("paper-demo")
+    demo.add_argument("--run-key", default="acceptance")
+    demo.add_argument("--placeholder", action="store_true")
     control = sub.add_parser("serve-control")
     control.add_argument("--seconds", type=float, default=1800)
     forum = sub.add_parser("setup-forum")
@@ -267,6 +325,15 @@ def main():
                 identity = load_identity(BOT_VAULT)
                 if args.command == "test-self":
                     result = asyncio.run(test_self(identity, store))
+                elif args.command == "paper-demo":
+                    result = asyncio.run(
+                        paper_demo(
+                            identity,
+                            store,
+                            run_key=args.run_key,
+                            placeholder=args.placeholder,
+                        )
+                    )
                 elif args.command == "serve-control":
                     result = asyncio.run(serve_control(identity, store, args.seconds))
                 else:
