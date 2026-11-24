@@ -31,25 +31,29 @@ class OpportunityPublisher:
         self.attempted = False
 
     async def send(self, screen, assessment):
-        if self.attempted or self.purchase.stopped:
-            return
+        if self.attempted:
+            return "cycle_limit"
+        if self.purchase.stopped:
+            return "paused"
         choice = self._choose(assessment)
         if choice is None:
-            return
+            return "not_attempted"
         flow, valuation = choice
         ask = assessment.ask
         if exact_link(ask) is None:
             screen.rejections["alert:exact_lot_unverified"] += 1
-            return
+            return "exact_lot_unverified"
         dedupe = f"flipping-mvp:{ask.market}:{ask.native_id}"
         if card_delivery(self.router, dedupe):
             screen.rejections["alert:deduplicated"] += 1
-            return
+            return "deduplicated"
         self.attempted = True
         try:
-            await self._verify_and_send(screen, assessment, valuation, flow, dedupe)
+            return await self._verify_and_send(screen, assessment, valuation, flow, dedupe)
         except (OSError, ValueError, TimeoutError, *FLOOD_WAIT_ERRORS) as exc:
-            screen.rejections["alert:" + type(exc).__name__] += 1
+            reason = type(exc).__name__
+            screen.rejections["alert:" + reason] += 1
+            return reason
 
     async def _verify_and_send(self, screen, assessment, valuation, flow, dedupe):
         ask = assessment.ask
@@ -63,16 +67,18 @@ class OpportunityPublisher:
         intent["exit_terms"] = json.dumps(astuple(valuation.terms))
 
         valid_until = 0.0
+        verification_failure = "paused"
 
         def dispatch_guard():
             return self.dispatch_guard() and time.time() < valid_until
 
         async def verify():
-            nonlocal valid_until
+            nonlocal valid_until, verification_failure
             if self.purchase.stopped or (screen.keep_scanning and not screen.keep_scanning()):
                 return False
             result = await adapter.market_preflight(intent)
             if result.reason:
+                verification_failure = result.reason
                 screen.rejections["alert:" + result.reason] += 1
             valid_until = result.valid_until or 0.0
             return (
@@ -82,7 +88,7 @@ class OpportunityPublisher:
             )
 
         if not await verify():
-            return
+            return verification_failure
         result = await deliver(
             self.router,
             self.purchase,
@@ -97,6 +103,11 @@ class OpportunityPublisher:
             dispatch_guard=dispatch_guard,
         )
         screen.counts["cards_" + result["status"]] += 1
+        if result.get("deduplicated"):
+            return "deduplicated"
+        if result["status"] == "stale" and verification_failure != "paused":
+            return verification_failure
+        return result["status"]
 
     @staticmethod
     def _choose(assessment):

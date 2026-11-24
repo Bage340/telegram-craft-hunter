@@ -393,7 +393,7 @@ def test_successful_market_cycle_is_retained_after_source_failure(tmp_path, monk
 
     statuses = iter(
         (
-            {"status": "READ_ONLY", "reason": ""},
+            {"status": "READ_ONLY", "reason": "", "calls": [{"side": "ask", "status": "ok"}]},
             {"status": "unavailable", "reason": "rate_limited"},
         )
     )
@@ -417,4 +417,4 @@ def test_successful_market_cycle_is_retained_after_source_failure(tmp_path, monk
         assert watchlist_modes == [False, True]
         assert store.get_state("flipping_last_success") == last_success
         assert store.get_state("flipping_health")["status"] == "PAPER_WAITING_DATA"
-        assert "Последний успешный цикл" in worker.panel()[0]
+        assert "Последний цикл с чтением" in worker.panel()[0]

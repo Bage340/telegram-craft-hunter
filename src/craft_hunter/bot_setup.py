@@ -324,6 +324,15 @@ async def _serve_control(identity, store, seconds, purchase, worker):
 
     worker.publisher = publisher
     scanning = asyncio.create_task(worker.serve(lambda: panel.settings().poll_interval_seconds))
+
+    def report_scanner_failure(task):
+        if not task.cancelled() and (failure := task.exception()) is not None:
+            store.set_state(
+                "flipping_health",
+                {"status": "SCAN_FAILED", "at": time.time(), "reason": type(failure).__name__},
+            )
+
+    scanning.add_done_callback(report_scanner_failure)
     try:
         return await _listen(panel, transport, store, seconds)
     finally:

@@ -7,37 +7,39 @@ from collections import defaultdict
 from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
-from statistics import median
 
+from .flipping_calibration import Calibration, metrics
 from .market_comparisons import ComparisonIndex, best_comparison, hierarchical_floor
 from .market_history import DAY
 from .markets import Quote
 from .paths import project_root
 
 
-def replay(rows, *, receipt_cutoff=True):
+def replay(rows, *, receipt_cutoff=True, frozen=False):
+    rows = sorted(rows, key=lambda row: row[3])
+    calibration = Calibration(rows, receipt_cutoff=receipt_cutoff, frozen=frozen)
     benchmarks = defaultdict(list)
     pools = defaultdict(list)
     evaluated = set()
-    cohort_size = 0
     for market, collection, currency, sold, received, price, traits, quality, number, gift in rows:
-        cohort_size += 1
-        pool = pools[(market, collection, currency)]
+        group = market, collection, currency
+        pool = pools[group]
         identity = market, collection, currency, gift
+        sale = sold, price, traits, quality, number, gift
         if identity in evaluated:
-            pool.append((received, (sold, price, traits, quality, number, gift)))
+            pool.append((received, sale))
             continue
         evaluated.add(identity)
         history = [
             row
             for seen, row in pool
-            if sold - 30 * DAY <= row[0] < sold and (not receipt_cutoff or seen <= sold)
+            if sold - 7 * DAY <= row[0] < sold and (not receipt_cutoff or seen < sold)
         ]
         quote = Quote(
             market,
             collection,
             "trade",
-            price,
+            Decimal(1),  # The target amount is an outcome, never a forecast input.
             currency,
             sold,
             attributes=tuple(traits.items()),
@@ -45,55 +47,52 @@ def replay(rows, *, receipt_cutoff=True):
         )
         index = ComparisonIndex(history, now=sold)
         windows = index.profile(quote, days=(7,), excluding_gift=gift)
+        primary = best_comparison(windows)
+        floor = hierarchical_floor(windows)
+        calibration.record(group, sold, price, windows, primary, floor)
         for row in windows:
             if row.supported:
                 outcome = row.median, row.conservative, price, row.price_low, row.price_high
                 benchmarks[row.level].append(outcome)
-        if primary := best_comparison(windows):
+        if primary:
             outcome = (
                 primary.median,
-                hierarchical_floor(windows),
+                floor,
                 price,
                 primary.price_low,
                 primary.price_high,
             )
             benchmarks["HIERARCHY"].append(outcome)
             benchmarks["SELECTED_" + primary.level].append(outcome)
-        pool.append((received, (sold, price, traits, quality, number, gift)))
+        pool.append((received, sale))
     return {
-        "sale_events": cohort_size,
+        "sale_events": len(rows),
         "labels": len(evaluated),
         "receipt_cutoff": receipt_cutoff,
-        "models": {key: _metrics(values) for key, values in sorted(benchmarks.items())},
+        "models": {key: metrics(values) for key, values in sorted(benchmarks.items())},
+        "calibration": calibration.report(),
     }
 
 
-def _metrics(rows):
-    errors = [abs(point / actual - 1) * 100 for point, _, actual, _, _ in rows]
-    count = len(rows)
-    oversized = sum(floor > actual for _, floor, actual, _, _ in rows)
-    intervals = [low <= actual <= high for _, _, actual, low, high in rows if low is not None]
-    return {
-        "forecasts": count,
-        "median_absolute_pct_error": round(float(median(errors)), 2),
-        "mean_absolute_pct_error": round(float(sum(errors) / count), 2),
-        "conservative_above_realized": oversized,
-        "conservative_above_realized_pct": round(100 * oversized / count, 2),
-        "empirical_price_bands": len(intervals),
-        "realized_within_band_pct": round(100 * sum(intervals) / len(intervals), 2)
-        if intervals
-        else None,
-    }
-
-
-def load_history(database: Path, limit):
+def load_history(database: Path, limit, *, frozen=False):
     uri = database.resolve(strict=True).as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as connection:
+        if frozen:
+            if not connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sales_frozen_receipts'"
+            ).fetchone():
+                return []
+            source = "FROM sales_frozen_receipts WHERE market='portals' AND currency='GRAM' "
+        else:
+            source = (
+                "FROM completed_sales WHERE market='portals' AND currency='GRAM' "
+                "AND unit_verified=1 "
+            )
         rows = connection.execute(
             "SELECT market,collection,currency,source_at,received_at,amount,traits,"
-            "identity_quality,gift_number,gift FROM completed_sales "
-            "WHERE market='portals' AND currency='GRAM' AND unit_verified=1 "
-            "ORDER BY source_at DESC,event_id DESC LIMIT ?",
+            "identity_quality,gift_number,gift "
+            + source
+            + "ORDER BY source_at DESC,event_id DESC LIMIT ?",
             (limit,),
         ).fetchall()
     return [
@@ -139,7 +138,10 @@ def main():
     print(
         json.dumps(
             {
-                "strict_as_received": replay(rows),
+                "strict_as_received": replay(
+                    load_history(args.database, args.limit, frozen=True), frozen=True
+                ),
+                "legacy_receipt_diagnostic": replay(rows),
                 "event_time_reconstruction": replay(rows, receipt_cutoff=False),
             },
             indent=2,
