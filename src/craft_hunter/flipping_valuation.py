@@ -110,6 +110,13 @@ def _resale(ask, gift, rate, windows, policy, now):
         result = replace(
             result, status="NEEDS_REVIEW", tier=None, reasons=("SALE_COVERAGE_PARTIAL",)
         )
+    elif result.status == "ACCEPT" and week.linked_sales < 2:
+        result = replace(
+            result,
+            status="NEEDS_REVIEW",
+            tier=None,
+            reasons=("RELIST_SELL_THROUGH_UNVERIFIED",),
+        )
     return Resale(week.conservative_exit, fee, flow, result)
 
 

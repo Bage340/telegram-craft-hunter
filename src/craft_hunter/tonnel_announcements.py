@@ -1,17 +1,13 @@
 """Official Tonnel published listings as observations, without current market claims."""
 
-import asyncio
 import re
-import time
-from datetime import datetime
 from decimal import Decimal
-from urllib.error import HTTPError
 
-from .markets import MarketCache, MarketSnapshot, Quote, retry_time
-from .public_controls import fetch_public_channel, parse_public_posts
+from .market_public_feed import PublicFeed, post_time
+from .markets import Quote
+from .public_controls import parse_public_posts
 
 CHANNEL = "TonnelGift"
-SOURCE = "https://t.me/s/" + CHANNEL
 LOT = re.compile(r"https://t\.me/tonnel_network_bot/gift\?startapp=([1-9][0-9]{0,14})")
 COLLECTION = re.compile(r"([^#\n]{1,80}) #([1-9][0-9]{0,11})")
 PRICE = re.compile(r"Price: ([0-9]{1,12}(?:\.[0-9]{1,9})?) \$(TON|TONNEL|USDT)")
@@ -34,11 +30,7 @@ def _quote(post, now):
     names = COLLECTION.fullmatch(lines[1])
     if names is None:
         return None
-    try:
-        published = datetime.fromisoformat(post["date"])
-    except (TypeError, ValueError):
-        return None
-    if published.tzinfo is None or not 0 < published.timestamp() <= now:
+    if (published := post_time(post, now)) is None:
         return None
     name, number = names.groups()
     prices = [match.groups() for line in lines if (match := PRICE.fullmatch(line))]
@@ -63,7 +55,7 @@ def _quote(post, now):
         amount,
         prices[0][1],
         now,
-        published.timestamp(),
+        published,
         depth=0,
         status="announced",
         source=f"https://t.me/{CHANNEL}/{post['post_id']}",
@@ -80,39 +72,6 @@ def _quote(post, now):
     )
 
 
-class TonnelAnnouncements:
-    market = "tonnel_announcements"
-
-    def fetch(self, collection_id, side, *, now):
-        if collection_id != "*" or side != "ask":
-            raise ValueError("Expected one public announcements observation")
-        try:
-            html, received, _ = fetch_public_channel(CHANNEL)
-            quotes = parse_announcements(html, now=received)
-        except HTTPError as exc:
-            reason = f"http_{exc.code}"
-            until = retry_time(exc.headers, now) if exc.code == 429 else now + 86400
-            return MarketSnapshot("tonnel", "unavailable", reason=reason, retry_at=until)
-        except (OSError, ValueError):
-            return MarketSnapshot("tonnel", "unavailable", reason="public_channel_read_failed")
-        if not quotes:
-            return MarketSnapshot("tonnel", "unavailable", reason="no_recognized_public_posts")
-        return MarketSnapshot("tonnel", "ok", quotes, rows=len(quotes))
-
-
-async def collect_announcements(folder):
-    def collect():
-        with MarketCache(folder / "v15-tonnel-announcements.sqlite3", refresh_seconds=900) as cache:
-            result = cache.read(TonnelAnnouncements(), "*", "ask", now=time.time())
-        rows = result.quotes
-        return {
-            "status": "ANNOUNCEMENTS_ONLY" if result.status == "ok" else "unavailable",
-            "reason": result.reason,
-            "sample": len(rows),
-            "collections": len({q.collection_id for q in rows}),
-            "latest_post_at": max((q.source_at for q in rows), default=None),
-            "stale": result.stale,
-            "current_quotes": 0,
-        }
-
-    return await asyncio.to_thread(collect)
+TONNEL_ANNOUNCEMENTS = PublicFeed(
+    "tonnel-announcements", CHANNEL, "ask", "ANNOUNCEMENTS_ONLY", parse_announcements
+)

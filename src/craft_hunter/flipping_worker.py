@@ -5,6 +5,7 @@ import json
 import time
 from datetime import UTC, datetime
 from decimal import Decimal
+from threading import Event
 
 from .flipping_options import DEFAULT_OPTIONS, PROFIT_PRESETS, ROI_PRESETS, matches, modify
 from .flipping_scan import run
@@ -21,6 +22,7 @@ class FlippingWorker:
         self.store, self.folder, self.purchase = store, folder, purchase
         self.changed = asyncio.Event()
         self.publisher = None
+        self.dispatch_cancellation = Event()
         restrict_directory(folder)
         store.db.execute("""
             CREATE TABLE IF NOT EXISTS flipping_settings(
@@ -44,6 +46,7 @@ class FlippingWorker:
         if edited is None:
             return False
         if action == "stop":
+            self.dispatch_cancellation.set()
             self.purchase.emergency_stop(True)
             edited = {**edited, "enabled": False}
         with self.store.db:
@@ -53,6 +56,7 @@ class FlippingWorker:
             ).rowcount
         if not changed:
             return False
+        self.dispatch_cancellation.set()
         if action == "resume":
             self.purchase.emergency_stop(False)
         self.changed.set()
@@ -126,12 +130,13 @@ class FlippingWorker:
                 ]
                 if rejects:
                     lines.append("Отсев: " + " · ".join(f"{reason} {n}" for reason, n in rejects))
-            if market == "tonnel" and (posts := last.get("public_posts")):
-                lines.append(
-                    f"Tonnel · объявлений {posts['sample']} · текущих котировок 0"
-                    if posts["status"] == "ANNOUNCEMENTS_ONLY"
-                    else f"Tonnel · объявления: {posts['reason']}"
-                )
+            if posts := last.get("public_posts"):
+                count = posts.get("sample", 0)
+                if posts["status"] in {"ANNOUNCEMENTS_ONLY", "REPORTED_SALES_ONLY"}:
+                    label = "объявления" if market == "tonnel" else "публикации продаж"
+                    lines.append(f"{market.upper()} · {label} {count} · текущих котировок 0")
+                elif posts.get("reason"):
+                    lines.append(f"{market.upper()} · канал: {posts['reason']}")
             if market == "tonnel" and last.get("coverage"):
                 lines.append("Tonnel replay: " + " … ".join(last["coverage"]))
             market_buttons.append(
@@ -182,7 +187,9 @@ class FlippingWorker:
             current, config = self.settings()
             return current == version and config["enabled"] and not self.purchase.stopped
 
-        publisher = self.publisher() if self.publisher else None
+        cancellation = Event()
+        self.dispatch_cancellation = cancellation
+        publisher = self.publisher(lambda: not cancellation.is_set()) if self.publisher else None
         policy = make_policy(
             Decimal(options["profit"]),
             Decimal(options["roi"]) / 100,
@@ -209,6 +216,8 @@ class FlippingWorker:
         else:
             self.store.set_state("flipping_last_scan", {"at": time.time(), "markets": result})
             self._health("PAPER_ACTIVE")
+        finally:
+            cancellation.set()
 
     async def serve(self, interval):
         next_scan = 0.0

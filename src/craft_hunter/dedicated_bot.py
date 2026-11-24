@@ -166,6 +166,7 @@ class DedicatedBotTransport:
         self.identity, self.store = identity, store
         self.verified = False
         self.lock = asyncio.Lock()
+        self.poll_lock = asyncio.Lock()
         self.verification_lock = asyncio.Lock()
         self.last_request_at = 0.0
         self.gate = "dedicated_bot_until:" + identity.token.split(":")[0]
@@ -242,28 +243,41 @@ class DedicatedBotTransport:
             hold = parameters.get("timeout", 0)
             if type(hold) is not int or not 0 <= hold <= 30:
                 raise BotTransportError("invalid_update_hold")
+        if method == "getUpdates":
+            async with self.poll_lock:
+                async with self.lock:
+                    await self._reserve(method, guard)
+                return await self._perform(method, parameters, guard)
         async with self.lock:
-            if method != "getMe" and not self.verified:
-                raise BotTransportError("dedicated_identity_verification_required")
-            if time.time() < self.store.get_state(self.gate, 0):
-                raise BotTransportError("shared_bot_cooldown")
-            await asyncio.sleep(max(0, 1 - (time.monotonic() - self.last_request_at)))
-            _check_dispatch_guard(guard)
-            self.last_request_at = time.monotonic()
-            started = time.monotonic()
-            outcome = "completed_or_unknown"
-            try:
-                result = await asyncio.to_thread(self._guarded_request, method, parameters, guard)
-                if not isinstance(result, dict):
-                    raise BotTransportError("invalid_response")
-                if result.get("error_code") == 429:
-                    self.store.set_state(self.gate, time.time() + retry_after(result) + 1)
-                return result
-            except DispatchGuardRejected:
-                outcome = "not_dispatched"
-                raise
-            finally:
-                self.store.record_request("bot." + method, outcome, time.monotonic() - started)
+            await self._reserve(method, guard)
+            return await self._perform(method, parameters, guard)
+
+    async def _reserve(self, method, guard):
+        if method != "getMe" and not self.verified:
+            raise BotTransportError("dedicated_identity_verification_required")
+        if time.time() < self.store.get_state(self.gate, 0):
+            raise BotTransportError("shared_bot_cooldown")
+        await asyncio.sleep(max(0, 1 - (time.monotonic() - self.last_request_at)))
+        if time.time() < self.store.get_state(self.gate, 0):
+            raise BotTransportError("shared_bot_cooldown")
+        _check_dispatch_guard(guard)
+        self.last_request_at = time.monotonic()
+
+    async def _perform(self, method, parameters, guard):
+        started = time.monotonic()
+        outcome = "completed_or_unknown"
+        try:
+            result = await asyncio.to_thread(self._guarded_request, method, parameters, guard)
+            if not isinstance(result, dict):
+                raise BotTransportError("invalid_response")
+            if result.get("error_code") == 429:
+                self.store.set_state(self.gate, time.time() + retry_after(result) + 1)
+            return result
+        except DispatchGuardRejected:
+            outcome = "not_dispatched"
+            raise
+        finally:
+            self.store.record_request("bot." + method, outcome, time.monotonic() - started)
 
     async def verify_identity(self):
         async with self.verification_lock:

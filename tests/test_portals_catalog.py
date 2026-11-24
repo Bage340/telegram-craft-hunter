@@ -133,3 +133,12 @@ def test_slow_rotation_cannot_starve_saved_deep_page(tmp_path):
             assert source.calls[-2:] == [(B, "16"), (A, None)]
 
     asyncio.run(exercise())
+
+
+def test_fee_cache_retains_exact_rate_only_inside_ttl(tmp_path):
+    with ListingStore(tmp_path / "listings.sqlite3") as store:
+        assert store.cached_fee(1000) is None
+        store.save_fee(1000, Decimal("0.020019"))
+        assert store.cached_fee(1100) == Decimal("0.020019")
+        assert store.cached_fee(999) is None
+        assert store.cached_fee(1601) is None

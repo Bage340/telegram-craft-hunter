@@ -31,7 +31,12 @@ def test_positive_fixture_delivers_one_signed_route_and_refuses_changed_bid(tmp_
         def flipping_thread(self):
             return 44
 
-        async def send_photo(self, caption, photo, markup, key):
+        async def send_photo(self, caption, photo, markup, key, *, guard=None):
+            assert guard and await asyncio.to_thread(guard)
+            self.store.db.execute(
+                "INSERT INTO forum_notifications VALUES(?, ?, 44, 'flipping', 'sent', 55)",
+                (self.chat_id, key),
+            )
             self.cards.append((caption, photo, markup))
             return SimpleNamespace(status="sent", message_id=55)
 
@@ -117,5 +122,79 @@ def test_positive_fixture_delivers_one_signed_route_and_refuses_changed_bid(tmp_
             source.active = False
             assert await p.confirm(key, preview.nonce, audience, now=now) == "bid_unavailable"
             assert p.ledger() == (0, 0)
+
+    asyncio.run(exercise())
+
+
+def test_cancelled_send_is_never_dispatched_and_can_be_retried(tmp_path, monkeypatch):
+    import threading
+
+    from craft_hunter.dedicated_bot import BotIdentity, DedicatedBotTransport
+    from craft_hunter.forum import ForumRouter
+    from craft_hunter.storage import Store
+
+    cancellation = threading.Event()
+    requests = []
+
+    def request(method, parameters):
+        requests.append(method)
+        return {
+            "ok": True,
+            "result": {
+                "message_id": 52,
+                "chat": {"id": -33},
+                "message_thread_id": 44,
+                "photo": [{}],
+            },
+        }
+
+    async def exercise():
+        with Store(tmp_path / "forum") as store:
+            transport = DedicatedBotTransport(
+                BotIdentity("Craft_Hunter_bot", "22:" + "x" * 35, 11, -33), store
+            )
+            transport.verified = True
+            monkeypatch.setattr(transport, "_request", request)
+            router = ForumRouter(
+                store, transport, approved_chat_id=-33, owner_user_id=11, bot_user_id=22
+            )
+            with store.db:
+                store.db.execute(
+                    "INSERT INTO forum_topics VALUES(-33,44,'flipping',0,'ready',NULL)"
+                )
+
+            async def stop_at_destination():
+                cancellation.set()
+
+            monkeypatch.setattr(router, "verify_destination", stop_at_destination)
+
+            def guard():
+                return not cancellation.is_set()
+
+            outcome = await router.send_photo("test", b"photo", {}, "paper-key", guard=guard)
+            assert outcome.status == "paused" and not requests
+            assert store.db.execute("SELECT count(*) FROM forum_notifications").fetchone()[0] == 0
+
+            async def do_nothing():
+                return None
+
+            monkeypatch.setattr(router, "verify_destination", do_nothing)
+            original = transport._guarded_request
+
+            def stop_before_request(method, parameters, check):
+                cancellation.set()
+                return original(method, parameters, check)
+
+            cancellation.clear()
+            monkeypatch.setattr(transport, "_guarded_request", stop_before_request)
+            outcome = await router.send_photo("test", b"photo", {}, "paper-key", guard=guard)
+            assert outcome.status == "paused" and not requests
+            assert store.db.execute("SELECT count(*) FROM forum_notifications").fetchone()[0] == 0
+
+            cancellation.clear()
+            transport.last_request_at = 0
+            monkeypatch.setattr(transport, "_guarded_request", original)
+            outcome = await router.send_photo("test", b"photo", {}, "paper-key", guard=guard)
+            assert outcome.status == "sent" and requests == ["sendPhoto"]
 
     asyncio.run(exercise())

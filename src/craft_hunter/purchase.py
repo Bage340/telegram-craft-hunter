@@ -58,10 +58,17 @@ class Preflight:
     reason: str = ""
     nonce: str | None = None
     currency: str | None = None
+    valid_until: float | None = None
 
 
 class MarketPurchaseAdapter(Protocol):
     async def preflight(self, intent, *, now: float) -> Preflight: ...
+
+
+@dataclass(frozen=True)
+class ExitCheck:
+    reason: str = ""
+    valid_until: float | None = None
 
 
 @dataclass(frozen=True)
@@ -100,21 +107,22 @@ class PortalsPurchase:
         self.source = source
 
     async def check_exit(self, quote, fees, terms, *, now=None):
-        from .portals_exit import entry_blocker, match_exit, resolve_seller_rate
+        from .portals_exit import MAX_SNAPSHOT_AGE, match_exit, resolve_seller_rate
 
         if terms.traits_hash != terms.traits(quote):
-            return "listing_traits_changed"
+            return ExitCheck("listing_traits_changed")
         flag = await self.source.zero_commission(quote.collection_id)
         rate = resolve_seller_rate(fees, flag)
         if rate is None or rate != Decimal(terms.rate):
-            return "seller_rate_changed_or_unverified"
+            return ExitCheck("seller_rate_changed_or_unverified")
         price = Decimal(terms.price)
+        valid_until = quote.observed_at + MAX_SNAPSHOT_AGE
         if terms.strategy == "BID":
             if terms.bid_scope not in {"broad", "trait"}:
-                return "exit_scope_invalid"
+                return ExitCheck("exit_scope_invalid")
             book = await self.source.scoped_offers(quote.collection_id, terms.bid_scope, limit=50)
             if book.status != "ok":
-                return book.reason or "bid_unavailable"
+                return ExitCheck(book.reason or "bid_unavailable")
             eligible = [
                 bid
                 for bid in book.quotes
@@ -127,16 +135,56 @@ class PortalsPurchase:
                 quote, eligible, rate, None, now=time.time() if now is None else now
             )
             if not outcome.cashflow or outcome.cashflow.profit <= 0:
-                return "bid_changed_or_stale"
+                return ExitCheck("bid_changed_or_stale")
+            bid = outcome.bid
+            valid_until = min(valid_until, bid.observed_at + MAX_SNAPSHOT_AGE)
+            if bid.expires_at is not None:
+                valid_until = min(valid_until, bid.expires_at)
         elif terms.strategy == "TRADE":
-            if reason := entry_blocker(quote, time.time() if now is None else now):
-                return reason
-            flow = cashflow(quote.price, price, Decimal(0), price * rate, Decimal(0))
-            if flow is None or flow.profit <= 0:
-                return "resale_no_longer_profitable"
+            reason, competition_until = await self._resale_check(quote, price, rate, now)
+            if reason:
+                return ExitCheck(reason)
+            valid_until = min(valid_until, competition_until)
         else:
-            return "exit_strategy_invalid"
-        return ""
+            return ExitCheck("exit_strategy_invalid")
+        return ExitCheck(valid_until=valid_until)
+
+    async def _resale_check(self, quote, price, rate, now):
+        from .portals_exit import MAX_SNAPSHOT_AGE, entry_blocker
+
+        traits = dict(quote.attributes)
+        required = {"model": "models", "backdrop": "backdrops", "symbol": "symbols"}
+        if set(traits) != required.keys():
+            return "resale_traits_unverified", 0
+        filters = {required[name]: value for name, value in traits.items()}
+        book = await self.source.scoped_asks(quote.collection_id, filters)
+        if book.status != "ok":
+            return book.reason or "resale_competition_unverified", 0
+        stamp = time.time() if now is None else now
+        if reason := entry_blocker(quote, stamp):
+            return reason, 0
+        competitors = [
+            other
+            for other in book.quotes
+            if other.native_id != quote.native_id
+            and other.collection_id == quote.collection_id
+            and other.currency == quote.currency
+            and other.status == "active"
+            and other.side == "ask"
+            and other.single_gift is not False
+            and 0 <= stamp - other.observed_at < MAX_SNAPSHOT_AGE
+            and money(other.price, positive=True)
+            and dict(other.attributes) == traits
+        ]
+        if not any(not entry_blocker(other, stamp) for other in competitors):
+            return "resale_competition_unverified", 0
+        floor = min(competitors, key=lambda other: other.price)
+        if price > floor.price:
+            return "resale_exit_above_competition", 0
+        flow = cashflow(quote.price, price, Decimal(0), price * rate, Decimal(0))
+        if flow is None or flow.profit <= 0:
+            return "resale_no_longer_profitable", 0
+        return "", floor.observed_at + MAX_SNAPSHOT_AGE
 
     async def preflight(self, intent, *, now):
         if intent["currency"] != "GRAM":
@@ -161,22 +209,22 @@ class PortalsPurchase:
         fees = await self.source.fees(intent["collection"])
         if fees.status != "ok" or fees.fees.seller_rate is None:
             return Preflight(reason="fee_evidence_unavailable")
-        if "exit_terms" in intent.keys():
-            terms = ExitTerms(*json.loads(intent["exit_terms"]))
-            reason = await self.check_exit(quote, fees.fees, terms)
-            if reason:
-                return Preflight(reason=reason)
         # The documented direct internal-balance purchase charges just the ask.
         # No deposit, withdrawal or offer is part of this entry route.
         required = quote.price
         balance = await self.source.balance()
         if balance.reason or balance.currency != quote.currency or balance.available is None:
             return Preflight(required=required, reason=balance.reason or "balance_unknown")
+        if balance.available < required:
+            return Preflight(required, balance.available, balance.frozen, "insufficient_balance")
+        exit_check = ExitCheck()
+        if "exit_terms" in intent.keys():
+            terms = ExitTerms(*json.loads(intent["exit_terms"]))
+            exit_check = await self.check_exit(quote, fees.fees, terms)
+            if exit_check.reason:
+                return Preflight(reason=exit_check.reason)
         return Preflight(
-            required,
-            balance.available,
-            balance.frozen,
-            "insufficient_balance" if balance.available < required else "",
+            required, balance.available, balance.frozen, valid_until=exit_check.valid_until
         )
 
 
@@ -335,6 +383,17 @@ class PurchaseCoordinator:
         ).fetchone()
         return row[0] if row else None
 
+    def abandon_unclaimed(self, key):
+        with self.db:
+            changed = self.db.execute(
+                "UPDATE paper_intents SET status='UNSENT',nonce=NULL "
+                "WHERE key=? AND message=0 AND status IN ('OPEN','STOPPED')",
+                (key,),
+            ).rowcount
+            if changed:
+                self.db.execute("DELETE FROM paper_card_deliveries WHERE intent=?", (key,))
+        return changed == 1
+
     def bind_message(self, key, audience):
         if type(audience.message) is not int or audience.message <= 0:
             raise ValueError("Invalid message")
@@ -411,6 +470,8 @@ class PurchaseCoordinator:
             return None
         result = await self._preflight(row, now)
         fresh = now if clock is None else clock()
+        if result.valid_until is not None and result.valid_until <= fresh:
+            return Preflight(reason="exit_expired")
         if result.reason or (
             not row["demo"]
             and not self._within_limits(
@@ -469,6 +530,9 @@ class PurchaseCoordinator:
             if result.reason:
                 self._audit(key, fresh, result.reason)
                 return result.reason
+            if result.valid_until is not None and result.valid_until <= fresh:
+                self._audit(key, fresh, "exit_expired")
+                return "exit_expired"
             if result.required != Decimal(row["preview_total"]):
                 self._audit(key, fresh, "total_changed")
                 return "total_changed"

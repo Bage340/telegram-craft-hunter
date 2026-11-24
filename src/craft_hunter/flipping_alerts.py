@@ -5,7 +5,7 @@ import time
 from dataclasses import astuple, dataclass
 from decimal import Decimal
 
-from .flipping_cards import deliver, exact_link
+from .flipping_cards import card_delivery, deliver, exact_link
 from .purchase import ExitTerms, PortalsPurchase
 from .transport import FLOOD_WAIT_ERRORS
 
@@ -20,8 +20,9 @@ class CardValuation:
 
 
 class OpportunityPublisher:
-    def __init__(self, router, purchase, fallback_photo):
+    def __init__(self, router, purchase, fallback_photo, *, dispatch_guard=lambda: True):
         self.router, self.purchase, self.fallback_photo = router, purchase, fallback_photo
+        self.dispatch_guard = dispatch_guard
         self.attempted = False
 
     async def send(self, screen, assessment):
@@ -36,7 +37,7 @@ class OpportunityPublisher:
             screen.rejections["alert:exact_lot_unverified"] += 1
             return
         dedupe = f"flipping-mvp:{ask.market}:{ask.native_id}"
-        if self.purchase.delivery_intent(self.router.chat_id, dedupe):
+        if card_delivery(self.router, dedupe):
             screen.rejections["alert:deduplicated"] += 1
             return
         self.attempted = True
@@ -56,12 +57,19 @@ class OpportunityPublisher:
         adapter = PortalsPurchase(screen.source)
         intent["exit_terms"] = json.dumps(astuple(valuation.terms))
 
+        valid_until = 0.0
+
+        def dispatch_guard():
+            return self.dispatch_guard() and time.time() < valid_until
+
         async def verify():
+            nonlocal valid_until
             if self.purchase.stopped or (screen.keep_scanning and not screen.keep_scanning()):
                 return False
             result = await adapter.preflight(intent, now=time.time())
             if result.reason:
                 screen.rejections["alert:" + result.reason] += 1
+            valid_until = result.valid_until or 0.0
             return (
                 not result.reason
                 and not self.purchase.stopped
@@ -80,6 +88,7 @@ class OpportunityPublisher:
             valuation=valuation,
             fallback_photo=self.fallback_photo,
             verify=verify,
+            dispatch_guard=dispatch_guard,
         )
         screen.counts["cards_" + result["status"]] += 1
 

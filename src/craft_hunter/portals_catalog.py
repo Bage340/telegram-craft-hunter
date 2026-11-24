@@ -12,6 +12,7 @@ CATALOG_MAX_AGE = 24 * 3600
 HEAD_INTERVAL = 300
 BACKFILL_INTERVAL = 6 * 3600
 FRESH_FOR = 120
+FEE_TTL = 600
 PAUSE_REASONS = {"rate_limited", "access_blocked", "auth_rejected", "auth_required"}
 
 
@@ -41,11 +42,16 @@ class ListingStore:
                 quote TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS market_listings_fresh ON market_listings(last_seen);
+            CREATE INDEX IF NOT EXISTS market_listings_collection
+                ON market_listings(collection,last_seen);
             CREATE TABLE IF NOT EXISTS listing_events(
                 id INTEGER PRIMARY KEY, listing TEXT NOT NULL, kind TEXT NOT NULL,
                 at REAL NOT NULL, price TEXT NOT NULL, currency TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS listing_events_listing ON listing_events(listing,at);
+            CREATE TABLE IF NOT EXISTS listing_scan_fee(
+                id INTEGER PRIMARY KEY CHECK(id=1), observed_at REAL NOT NULL, rate TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS listing_scan_state(
                 key TEXT PRIMARY KEY, stamp REAL NOT NULL
             );
@@ -97,6 +103,21 @@ class ListingStore:
                ORDER BY last_attempt NULLS FIRST, volume DESC NULLS LAST, id LIMIT ?""",
             (now - HEAD_INTERVAL, now - 30, now - HEAD_INTERVAL, limit),
         ).fetchall()
+
+    def cached_fee(self, now):
+        row = self.db.execute(
+            "SELECT rate FROM listing_scan_fee WHERE id=1 AND observed_at BETWEEN ? AND ?",
+            (now - FEE_TTL, now),
+        ).fetchone()
+        return Decimal(row[0]) if row else None
+
+    def save_fee(self, now, rate):
+        if not isinstance(rate, Decimal) or not rate.is_finite() or not 0 <= rate < 1:
+            raise ValueError("Invalid seller rate")
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO listing_scan_fee VALUES(1,?,?)", (now, str(rate))
+            )
 
     def commission(self, collection):
         row = self.db.execute(
@@ -182,6 +203,19 @@ class ListingStore:
             )
         return kind
 
+    def listing_observations(self, collection, after):
+        observations = {}
+        for identity, price, seen, data in self.db.execute(
+            "SELECT id,price,last_seen,quote FROM market_listings "
+            "WHERE collection=? AND last_seen>=?",
+            (collection, after),
+        ):
+            quote = json.loads(data)
+            listed = quote.get("source_at")
+            if type(listed) in (float, int) and 0 < listed <= seen and quote.get("single_gift"):
+                observations[identity] = (Decimal(price), listed, seen)
+        return observations
+
     def counts(self, now):
         collections, checked, pending = self.db.execute(
             """SELECT count(*),count(last_head),count(cursor)
@@ -247,13 +281,13 @@ async def scan_catalog(
                 scanned.add(collection)
                 changes.update(store.record(collection, offset, page, now))
                 if screen is not None:
-                    reason = await screen.page(
+                    pause = await screen.page(
                         collection,
                         snapshot.quotes,
                         store.commission(collection),
-                        head=offset is None,
                     )
-                    if reason:
+                    if pause:
+                        reason = pause
                         store.pause(clock() + 30)
                         break
                 continue

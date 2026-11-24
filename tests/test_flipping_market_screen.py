@@ -94,3 +94,71 @@ def test_enrich_many_asks_with_one_book_and_checkpoint(tmp_path):
         assert source.calls == ["config", ("trade", None, "one_month"), "broad", "trait"]
 
     asyncio.run(exercise())
+
+
+def test_sales_backfill_is_independent_of_listing_pagination_and_resumes(tmp_path):
+    async def exercise():
+        path = tmp_path / "sales.sqlite3"
+        source = Source()
+        with SaleStore(path) as sales:
+            await MarketScreen(source, sales)._history(COL)
+        with SaleStore(path) as sales:
+            await MarketScreen(source, sales)._history(COL)
+        assert source.calls == [("trade", None, "one_month"), ("trade", "20", "one_month")]
+
+    asyncio.run(exercise())
+
+
+def test_terminal_history_cannot_invent_coverage_before_oldest_sale(tmp_path):
+    async def exercise():
+        class ShortHistory(Source):
+            async def page(self, collection, side, cursor, *, period):
+                page = await super().page(collection, side, cursor, period=period)
+                quote = replace(page.snapshot.quotes[0], source_at=NOW - 8 * 86400)
+                return Page(replace(page.snapshot, quotes=(quote,), rows=1), None, True)
+
+        with SaleStore(tmp_path / "sales.sqlite3") as sales:
+            await MarketScreen(ShortHistory(), sales)._history(COL)
+            oldest, newest = sales.coverage("portals", COL)
+            assert oldest == NOW - 8 * 86400
+            assert newest >= NOW
+            assert sales.cursor("portals", COL) is None
+
+    asyncio.run(exercise())
+
+
+def test_sell_through_link_requires_ask_seen_before_sale_at_same_price(tmp_path):
+    ask = Quote(
+        "portals",
+        COL,
+        "ask",
+        Decimal("20"),
+        "GRAM",
+        NOW,
+        attributes=TRAITS,
+        native_id=ASK,
+        gift_number=6289,
+    )
+    sale = replace(
+        ask, side="trade", status="completed", source_at=NOW - 5, unit_price_verified=True
+    )
+    with SaleStore(tmp_path / "sales.sqlite3") as sales:
+        sales.record("portals", COL, (sale,), cursor=None)
+        assert (
+            sales.windows(
+                ask, now=NOW, sampled=True, listings={ASK: (Decimal("20"), NOW - 60, NOW - 10)}
+            )[0].linked_sales
+            == 1
+        )
+        assert (
+            sales.windows(
+                ask, now=NOW, sampled=True, listings={ASK: (Decimal("20"), NOW - 60, NOW - 3)}
+            )[0].linked_sales
+            == 0
+        )
+        assert (
+            sales.windows(
+                ask, now=NOW, sampled=True, listings={ASK: (Decimal("21"), NOW - 60, NOW - 10)}
+            )[0].linked_sales
+            == 0
+        )

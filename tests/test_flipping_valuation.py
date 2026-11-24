@@ -1,3 +1,4 @@
+from dataclasses import replace
 from decimal import Decimal
 from uuid import UUID
 
@@ -51,3 +52,17 @@ def test_missing_commission_and_expired_bid_are_not_priced():
     report = assess(ask, (bid,), None, (), make_policy(), now=NOW)
     assert report.bid.cashflow is None
     assert report.resale.reason == "SALES_UNAVAILABLE"
+
+
+def test_resale_requires_linked_sales_in_addition_to_covered_comparables():
+    ask = quote("ask", "10", unlocked=True, single_gift=True, fiat_in_progress=False)
+    policy = make_policy(enable_t3=True)
+    week = SaleWindow(
+        7, "COVERED_REPLAY", 8, 8, Decimal("18"), Decimal("18"), Decimal("17"), exact=8
+    )
+    assert assess(ask, (), Decimal(".02"), (week,), policy, now=NOW).resale.result.reasons == (
+        "RELIST_SELL_THROUGH_UNVERIFIED",
+    )
+    linked = replace(week, linked_sales=2, median_listed_seconds=350.0)
+    result = assess(ask, (), Decimal(".02"), (linked,), policy, now=NOW).resale.result
+    assert result.status == "ACCEPT" and result.tier == "T3"

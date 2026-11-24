@@ -12,10 +12,11 @@ from .flipping_sources import sources
 from .instance import InstanceLock
 from .market_binding import scope_matches
 from .market_history import SaleStore
+from .mrkt_sale_posts import MRKT_REPORTED_SALES
 from .paths import project_root
 from .portals_catalog import ListingStore, scan_catalog
 from .portals_exit import exit_summary, match_exit, resolve_seller_rate
-from .tonnel_announcements import collect_announcements
+from .tonnel_announcements import TONNEL_ANNOUNCEMENTS
 from .vault import restrict_directory
 
 
@@ -276,7 +277,9 @@ async def run(
                         active["tonnel"], store, tonnel_pages, keep_scanning=keep_scanning
                     )
                     if not keep_scanning or keep_scanning():
-                        reports["tonnel"]["public_posts"] = await collect_announcements(folder)
+                        reports["tonnel"]["public_posts"] = await TONNEL_ANNOUNCEMENTS.collect(
+                            folder
+                        )
                 except (OSError, ValueError, KeyError) as exc:
                     reports["tonnel"] = {"status": "HISTORY_ONLY", "reason": type(exc).__name__}
             if "portals" in active and (not keep_scanning or keep_scanning()):
@@ -294,6 +297,7 @@ async def run(
                                     keep_scanning=keep_scanning,
                                     filters=filters,
                                     enabled_tiers=enabled_tiers,
+                                    listing_store=listings,
                                 )
                             )
                             report = await scan_catalog(
@@ -316,9 +320,16 @@ async def run(
                         )
                 except (OSError, KeyError, ValueError) as exc:
                     reports["portals"] = {"status": "unavailable", "reason": type(exc).__name__}
-            if "mrkt" in active:
+            if "mrkt" in active and (not keep_scanning or keep_scanning()):
                 result = await active["mrkt"].page(collection, "ask")
                 reports["mrkt"] = {"status": "ACCESS_BLOCKED", "reason": result.snapshot.reason}
+                try:
+                    reports["mrkt"]["public_posts"] = await MRKT_REPORTED_SALES.collect(folder)
+                except (OSError, ValueError) as exc:
+                    reports["mrkt"]["public_posts"] = {
+                        "status": "unavailable",
+                        "reason": type(exc).__name__,
+                    }
     finally:
         await asyncio.gather(*(source.close() for source in active.values()))
     return reports

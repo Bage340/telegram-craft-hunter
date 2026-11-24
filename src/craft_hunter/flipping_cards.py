@@ -180,6 +180,14 @@ def card(
     return caption, markup
 
 
+def card_delivery(router, dedupe_key):
+    return router.store.db.execute(
+        "SELECT status,message_id,thread_id FROM forum_notifications "
+        "WHERE chat_id=? AND dedupe_key=? AND purpose='flipping'",
+        (router.chat_id, dedupe_key),
+    ).fetchone()
+
+
 async def deliver(
     router,
     coordinator,
@@ -195,6 +203,7 @@ async def deliver(
     fallback_photo=None,
     valuation=None,
     verify=None,
+    dispatch_guard=None,
 ):
     if listing_review and (placeholder or quote.market != "portals" or exact_link(quote) is None):
         raise ValueError("Verified Portals listing review required")
@@ -202,17 +211,13 @@ async def deliver(
         raise ValueError("Placeholder cards are diagnostic only")
     thread_id = router.flipping_thread()
     audience = Audience(router.owner_user_id, router.bot_user_id, router.chat_id, thread_id, 0)
-    existing = router.store.db.execute(
-        "SELECT status,message_id FROM forum_notifications "
-        "WHERE chat_id=? AND dedupe_key=? AND thread_id=? AND purpose='flipping'",
-        (audience.chat, dedupe_key, audience.thread),
-    ).fetchone()
+    existing = card_delivery(router, dedupe_key)
     key = coordinator.delivery_intent(audience.chat, dedupe_key)
     if existing:
-        if key and existing[0] == "sent":
+        if key and existing[0] == "sent" and existing[2] == audience.thread:
             coordinator.bind_message(key, replace(audience, message=existing[1]))
         return {"status": existing[0], "message_id": existing[1], "deduplicated": True}
-    if key:
+    if key and not (dispatch_guard is not None and coordinator.abandon_unclaimed(key)):
         return {"status": "uncertain", "message_id": None, "deduplicated": True}
     photo = None
     if gift_photo is None and not placeholder:
@@ -240,6 +245,7 @@ async def deliver(
         return {"status": "stale", "message_id": None}
     if coordinator.stopped and valuation is not None:
         return {"status": "paused", "message_id": None}
+    expires_at = time.time() + (120 if valuation else MAX_TTL)
     key = coordinator.create(
         quote.market,
         quote.collection_id,
@@ -248,7 +254,7 @@ async def deliver(
         quote.price,
         quote.price if demo or listing_review else economics.buy_all_in,
         audience,
-        expires_at=time.time() + (120 if valuation else MAX_TTL),
+        expires_at=expires_at,
         demo=demo,
         delivery_key=dedupe_key,
         exit_terms=valuation.terms if valuation else None,
@@ -267,7 +273,18 @@ async def deliver(
     )
     if placeholder:
         caption += "\nФОТО НЕ ПОЛУЧЕНО · нейтральная заглушка."
-    result = await router.send_photo(caption, photo, markup, dedupe_key)
+    if dispatch_guard is None:
+        result = await router.send_photo(caption, photo, markup, dedupe_key)
+    else:
+
+        def guard():
+            return dispatch_guard() and time.time() < expires_at
+
+        try:
+            result = await router.send_photo(caption, photo, markup, dedupe_key, guard=guard)
+        finally:
+            if card_delivery(router, dedupe_key) is None:
+                coordinator.abandon_unclaimed(key)
     bound = result.status == "sent" and coordinator.bind_message(
         key, replace(audience, message=result.message_id)
     )

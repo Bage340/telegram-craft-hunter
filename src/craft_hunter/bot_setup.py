@@ -301,7 +301,7 @@ async def _serve_control(identity, store, seconds, purchase, worker):
         flipping=worker,
     )
 
-    def publisher():
+    def publisher(dispatch_guard):
         current = panel.identity
         if current.approved_chat_id is None:
             return None
@@ -320,7 +320,7 @@ async def _serve_control(identity, store, seconds, purchase, worker):
                 owner_id=current.owner_id,
             )
 
-        return OpportunityPublisher(router, purchase, fallback_photo)
+        return OpportunityPublisher(router, purchase, fallback_photo, dispatch_guard=dispatch_guard)
 
     worker.publisher = publisher
     scanning = asyncio.create_task(worker.serve(lambda: panel.settings().poll_interval_seconds))

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "telegram-craft-hunter"
-version = "0.1.8"
+version = "0.1.9"
 description = "Read-only Telegram gift market research and PAPER flipping"
 requires-python = ">=3.12"
 dependencies = ["Telethon==1.45.0", "python-dotenv==1.2.4"]
