@@ -187,6 +187,7 @@ def test_price_event_is_only_hint_and_exact_read_leaves_background_capacity(tmp_
             assert result["exact_active"] == 1 and result["exact_event_only"] == 1
             assert result["exact_drop_confirmed"] == 0
             assert result["event_to_detail_s"] == 5
+            assert result["observed_to_detail_s"] == 0
 
     asyncio.run(exercise())
 
