@@ -1,9 +1,13 @@
 import asyncio
 from dataclasses import replace
 from decimal import Decimal
-from time import time
+from time import perf_counter
+from types import SimpleNamespace
 from uuid import UUID
 
+import pytest
+
+from craft_hunter import flipping_market_screen
 from craft_hunter.flipping_market_screen import MarketScreen
 from craft_hunter.flipping_sources import Page
 from craft_hunter.market_history import SaleStore, _window
@@ -12,7 +16,14 @@ from craft_hunter.resale_evidence import estimate_resale
 
 COL, ASK, BID = (str(UUID(int=i)) for i in (100, 200, 300))
 TRAITS = (("model", "A"), ("backdrop", "Black"), ("symbol", "B"))
-NOW = time()
+NOW = 100_000_000.0
+
+
+@pytest.fixture(autouse=True)
+def fixed_screen_clock(monkeypatch):
+    monkeypatch.setattr(
+        flipping_market_screen, "time", SimpleNamespace(time=lambda: NOW, perf_counter=perf_counter)
+    )
 
 
 class Source:
@@ -325,7 +336,7 @@ def test_unanchored_head_never_refreshes_legacy_deep_coverage(tmp_path):
             await MarketScreen(FreshHead(), sales)._history(COL)
             assert sales.coverage("portals", COL) == (oldest, NOW)
             assert sales.coverage("portals", COL, verified=True)[0] > NOW - 3600
-            assert sales.verified_sample("portals", now=time())["covered_collections"]["7"] == 0
+            assert sales.verified_sample("portals", now=NOW)["covered_collections"]["7"] == 0
             assert len(sales.portals_chain(COL)["head_keys"]) == 4
             assert sales.cursor("portals", COL) == "16"
 
