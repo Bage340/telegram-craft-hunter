@@ -214,3 +214,15 @@ def test_feed_retry_pauses_without_discarding_head_progress(tmp_path):
             assert store.stamp("retry", 0) == NOW + 600
 
     asyncio.run(exercise())
+
+
+def test_unverified_offset_is_a_gap_and_resumes_fresh_head(tmp_path):
+    with ListingStore(tmp_path / "listings.sqlite3") as store:
+        feed = store.price_updates
+        feed.ingest(decode(row_range(100, 81)), 0, NOW)
+        feed.ingest(decode(row_range(130, 111)), 0, NOW + 60)
+        wrong = [row | {"type": "purchase"} for row in row_range(109, 90)]
+        result = feed.ingest(decode(wrong), 16, NOW + 120)
+        assert result["coverage"] == "gap_unverified_page"
+        assert result["gaps"] == 1 and result["next_offset"] == 0
+        assert result["unexpected_actions"] == 20 and result["unique_events"] == 0

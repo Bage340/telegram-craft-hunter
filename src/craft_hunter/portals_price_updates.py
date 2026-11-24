@@ -46,6 +46,7 @@ class PriceUpdatePage:
     rejected: int = 0
     contiguous: bool = False
     retry_at: float = 0
+    unexpected_actions: int = 0
 
 
 class PriorityClaim(NamedTuple):
@@ -99,12 +100,13 @@ def decode_price_updates(payload, *, now):
     rows = payload.get("actions") if isinstance(payload, dict) else None
     if not isinstance(rows, list) or len(rows) > PAGE_SIZE:
         return PriceUpdatePage("unavailable", reason="price_update_schema_error")
-    events, rejected = [], 0
+    events, rejected, unexpected_actions = [], 0, 0
     for row in rows:
         try:
             events.append(_event(row, now))
         except (ValueError, TypeError, InvalidOperation, OverflowError, OSError):
             rejected += 1
+            unexpected_actions += not isinstance(row, dict) or row.get("type") != "price_update"
     keys = {event.key for event in events}
     ordered = all(a.source_at >= b.source_at for a, b in zip(events, events[1:], strict=False))
     contiguous = not rejected and len(keys) == len(events) and ordered
@@ -115,6 +117,7 @@ def decode_price_updates(payload, *, now):
         len(rows),
         rejected,
         contiguous,
+        unexpected_actions=unexpected_actions,
     )
 
 
@@ -132,6 +135,8 @@ class FeedPosition:
 
     def advance(self, page, offset):
         if not page.contiguous:
+            if offset:
+                return self._reset(self.head, "gap_unverified_page", gap=True)
             return replace(self, coverage="unverified_page")
         keys = tuple(event.key for event in page.events)
         head = keys[:OVERLAP] if offset == 0 else self.head
@@ -204,6 +209,7 @@ class PriceUpdateFeed:
         counts = {
             "rows": page.rows,
             "rejected": page.rejected,
+            "unexpected_actions": page.unexpected_actions,
             "drops": sum(event.drop for event in page.events),
             "unique_events": 0,
             "duplicate_events": 0,

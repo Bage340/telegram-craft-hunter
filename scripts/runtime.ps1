@@ -18,6 +18,21 @@ function Owned-Process($state) {
     return $process
 }
 
+function Stop-VerifiedProcess($snapshot) {
+    $current = Get-CimInstance Win32_Process -Filter "ProcessId=$($snapshot.ProcessId)"
+    if (-not $current) { return }
+    if ($current.CreationDate -ne $snapshot.CreationDate -or
+        $current.ExecutablePath -ne $snapshot.ExecutablePath -or
+        $current.CommandLine -ne $snapshot.CommandLine) {
+        throw 'Process identity changed before stop'
+    }
+    try { Stop-Process -Id $current.ProcessId -ErrorAction Stop }
+    catch {
+        $remaining = Get-CimInstance Win32_Process -Filter "ProcessId=$($current.ProcessId)"
+        if ($remaining -and $remaining.CreationDate -eq $current.CreationDate) { throw }
+    }
+}
+
 $state = if (Test-Path -LiteralPath $record) {
     Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
 } else { $null }
@@ -42,9 +57,9 @@ switch ($Action) {
             if ($child.ExecutablePath -notin @($python,$basePython) -or $child.CommandLine -notlike '*craft_hunter.bot_setup*') { throw 'Unexpected child process; no stop performed' }
         }
         foreach ($child in $children) {
-            if ($child.ExecutablePath -ne $consoleHost) { Stop-Process -Id $child.ProcessId -ErrorAction Stop }
+            if ($child.ExecutablePath -ne $consoleHost) { Stop-VerifiedProcess $child }
         }
-        if (Get-Process -Id $owned.ProcessId -ErrorAction SilentlyContinue) { Stop-Process -Id $owned.ProcessId -ErrorAction Stop }
+        if ($currentOwner = Owned-Process $state) { Stop-VerifiedProcess $currentOwner }
         Write-Output 'Only the verified Craft Hunter command listener was stopped.'
     }
     'status' {
