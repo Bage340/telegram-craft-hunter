@@ -1,7 +1,9 @@
 """Bounded cached observations from an explicitly configured official public channel."""
 
 import asyncio
+import json
 import time
+from dataclasses import asdict
 from datetime import datetime
 from urllib.error import HTTPError
 
@@ -45,8 +47,10 @@ class PublicFeed:
         return await asyncio.to_thread(self._collect, folder)
 
     def _collect(self, folder):
+        now = time.time()
         with MarketCache(folder / f"v15-{self.market}.sqlite3", refresh_seconds=900) as cache:
-            result = cache.read(self, "*", self.side, now=time.time())
+            result = cache.read(self, "*", self.side, now=now)
+            added, total = self._record_posts(cache.db, result, time.time())
         rows = result.quotes
         return {
             "status": self.label if result.status == "ok" else "unavailable",
@@ -56,4 +60,35 @@ class PublicFeed:
             "latest_post_at": max((q.source_at for q in rows), default=None),
             "stale": result.stale,
             "current_quotes": 0,
+            "archived_new": added,
+            "archived_30d": total,
         }
+
+    def _record_posts(self, db, snapshot, now):
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS public_post_history(
+                post_id TEXT PRIMARY KEY, published_at REAL NOT NULL, payload TEXT NOT NULL
+            )
+        """)
+        rows = [
+            (quote.event_id, quote.source_at, json.dumps(asdict(quote), default=str))
+            for quote in snapshot.quotes
+            if quote.event_id
+            and quote.source_at is not None
+            and 0 <= quote.source_at <= now
+            and quote.status in {"announced", "reported_sale"}
+        ]
+        added = 0
+        if rows and snapshot.status == "ok" and not snapshot.stale:
+            added = db.executemany(
+                "INSERT OR IGNORE INTO public_post_history VALUES(?,?,?)", rows
+            ).rowcount
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS public_post_history_time "
+            "ON public_post_history(published_at)"
+        )
+        total = db.execute(
+            "SELECT count(*) FROM public_post_history WHERE published_at BETWEEN ? AND ?",
+            (now - 30 * 86400, now),
+        ).fetchone()[0]
+        return added, total

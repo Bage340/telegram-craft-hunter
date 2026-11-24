@@ -2,11 +2,12 @@
 
 import asyncio
 import io
+import json
 import re
 import time
 from dataclasses import replace
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, DecimalException
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener
 
@@ -87,6 +88,35 @@ def _amount(value):
     return str(value) if len(str(value)) <= 20 else f"{value:.6g}"
 
 
+def _trait_labels(quote):
+    traits = dict(quote.attributes)
+    rarity = {}
+    try:
+        raw = json.loads(quote.raw_attributes, parse_float=Decimal)
+    except (TypeError, ValueError):
+        raw = None
+    if isinstance(raw, list):
+        for row in raw:
+            if not isinstance(row, dict):
+                continue
+            key, per_mille = row.get("type"), row.get("rarity_per_mille")
+            if (
+                key in ("model", "backdrop", "symbol")
+                and traits.get(key) == row.get("value")
+                and type(per_mille) in (int, Decimal)
+            ):
+                try:
+                    amount = Decimal(per_mille)
+                    if amount.is_finite() and 0 < amount <= 1000:
+                        rarity[key] = f" ({_amount((amount / 10).normalize())}%)"
+                except DecimalException:
+                    continue
+    return " / ".join(
+        _line(traits[key], 30) + rarity.get(key, "") if key in traits else "н/д"
+        for key in ("model", "backdrop", "symbol")
+    )
+
+
 def card(
     quote,
     windows,
@@ -108,7 +138,7 @@ def card(
         headline = "PAPER · Проверка лота"
         if demo:
             headline += " · ДЕМО подтверждения"
-    trait_values = " / ".join(_line(value, 38) for _, value in quote.attributes[:3]) or "н/д"
+    trait_values = _trait_labels(quote)
     lines = [
         headline,
         f"{_line(display, 60)}{suffix} · {MARKET_NAMES[quote.market]}",
@@ -130,6 +160,11 @@ def card(
                 f"{days}д{sample}: {window.count} · ср. {_amount(window.mean)}"
                 f" · мед. {_amount(window.median)} {quote.currency}"
             )
+    month = lookup.get(30)
+    if month and month.exact_number_sales:
+        lines.append(
+            f"Этот номер: {month.exact_number_sales} · мед. {_amount(month.exact_number_median)}"
+        )
     if economics is None:
         lines += ["Выход, комиссии, прибыль, ROI и окуп: н/д"]
     else:

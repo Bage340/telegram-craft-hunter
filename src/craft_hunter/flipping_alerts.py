@@ -6,6 +6,7 @@ from dataclasses import astuple, dataclass
 from decimal import Decimal
 
 from .flipping_cards import card_delivery, deliver, exact_link
+from .flipping_valuation import best_paper_route
 from .purchase import ExitTerms, PortalsPurchase
 from .transport import FLOOD_WAIT_ERRORS
 
@@ -95,15 +96,16 @@ class OpportunityPublisher:
     @staticmethod
     def _choose(assessment):
         ask, bid, resale = assessment.ask, assessment.bid, assessment.resale
-        result = assessment.bid_result
+        _, route = best_paper_route(assessment)
         rate = assessment.seller_rate
-        if result and result.status == "ACCEPT" and bid.cashflow and bid.cashflow.profit > 0:
+        if route == "BID":
+            result = assessment.bid_result
             terms = ExitTerms.for_bid(ask, bid.bid, rate)
             valuation = CardValuation(
                 terms, bid.seller_fee, result.tier, _rarity(result), bid.bid.depth
             )
             return bid.cashflow, valuation
-        if resale.result and resale.result.status == "ACCEPT" and resale.cashflow.profit > 0:
+        if route == "TRADE":
             result = resale.result
             terms = ExitTerms.for_resale(ask, resale.exit_price, rate)
             return resale.cashflow, CardValuation(

@@ -30,6 +30,21 @@ class SaleWindow:
     flags: tuple[str, ...] = ()
     linked_sales: int = 0
     median_listed_seconds: float | None = None
+    distinct_exact: int | None = None
+    exact_number_sales: int = 0
+    exact_number_median: Decimal | None = None
+
+
+def sale_identity(quote):
+    source_at = quote.source_stamp or format(quote.source_at, ".6f")
+    return (
+        quote.event_id
+        or hashlib.sha256(
+            json.dumps(
+                [quote.native_id, source_at, str(quote.price.normalize()), quote.currency]
+            ).encode()
+        ).hexdigest()
+    )
 
 
 def _encode_sale(quote):
@@ -45,15 +60,7 @@ def _encode_sale(quote):
         or not quote.currency
     ):
         raise ValueError("Invalid completed sale")
-    source_at = quote.source_stamp or format(quote.source_at, ".6f")
-    identity = (
-        quote.event_id
-        or hashlib.sha256(
-            json.dumps(
-                [quote.native_id, source_at, str(quote.price.normalize()), quote.currency]
-            ).encode()
-        ).hexdigest()
-    )
+    identity = sale_identity(quote)
     quality = "NATIVE_ID" if quote.event_id else "COMPOSITE"
     attributes = json.dumps(dict(quote.attributes), ensure_ascii=False, sort_keys=True)
     return (
@@ -94,6 +101,12 @@ class SaleStore:
             CREATE TABLE IF NOT EXISTS sales_replay_generation(
                 market TEXT NOT NULL, scope TEXT NOT NULL, oldest REAL NOT NULL,
                 PRIMARY KEY(market,scope));
+            CREATE TABLE IF NOT EXISTS sales_portals_chain(
+                collection TEXT PRIMARY KEY, checkpoint TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS sales_backfill_attempt(
+                collection TEXT PRIMARY KEY, last_at REAL NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS sales_scan_phase(
                 market TEXT NOT NULL, scope TEXT NOT NULL, head_at REAL NOT NULL,
                 last_was_head INTEGER NOT NULL, PRIMARY KEY(market,scope));
@@ -132,6 +145,27 @@ class SaleStore:
         ).fetchone()
         return row[0] if row else None
 
+    def portals_chain(self, collection):
+        row = self.db.execute(
+            "SELECT checkpoint FROM sales_portals_chain WHERE collection=?", (collection,)
+        ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def pending_portals_chains(self):
+        return self.db.execute(
+            """SELECT p.collection FROM sales_portals_chain p
+               JOIN sales_checkpoints s ON p.collection=s.scope AND s.market='portals'
+               LEFT JOIN sales_backfill_attempt b ON p.collection=b.collection
+               WHERE p.checkpoint!='{}'
+               ORDER BY b.last_at NULLS FIRST,p.collection"""
+        ).fetchall()
+
+    def record_backfill_attempt(self, collection, now):
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO sales_backfill_attempt VALUES(?,?)", (collection, now)
+            )
+
     def scan_phase(self, market, scope):
         row = self.db.execute(
             "SELECT head_at,last_was_head FROM sales_scan_phase WHERE market=? AND scope=?",
@@ -146,7 +180,18 @@ class SaleStore:
         ).fetchone()
         return row[0] if row else None
 
-    def record(self, market, scope, quotes, *, cursor, oldest=None, reset_cursor=False, phase=None):
+    def record(
+        self,
+        market,
+        scope,
+        quotes,
+        *,
+        cursor,
+        oldest=None,
+        reset_cursor=False,
+        phase=None,
+        chain=None,
+    ):
         rows = [_encode_sale(quote) for quote in quotes]
         if any(row[0] != market or (scope != "*" and row[3] != scope) for row in rows):
             raise ValueError("Page scope mismatch")
@@ -174,6 +219,11 @@ class SaleStore:
             if reset_cursor:
                 self.db.execute(
                     "DELETE FROM sales_checkpoints WHERE market=? AND scope=?", (market, scope)
+                )
+            if chain is not None:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO sales_portals_chain VALUES(?,?)",
+                    (scope, json.dumps(chain)),
                 )
             if phase is not None:
                 self.db.execute(
@@ -215,6 +265,26 @@ class SaleStore:
             self.db.execute(
                 "DELETE FROM sales_replay_generation WHERE market=? AND scope=?", (market, scope)
             )
+
+    def verified_sample(self, market, *, now):
+        total, collections = self.db.execute(
+            "SELECT count(*),count(DISTINCT collection) FROM completed_sales "
+            "WHERE market=? AND unit_verified=1 AND source_at BETWEEN ? AND ?",
+            (market, now - 30 * DAY, now),
+        ).fetchone()
+        windows = {
+            str(days): self.db.execute(
+                "SELECT count(*) FROM sales_coverage WHERE market=? "
+                "AND oldest<=? AND newest BETWEEN ? AND ?",
+                (market, now - days * DAY, now - 300, now),
+            ).fetchone()[0]
+            for days in (7, 14, 30)
+        }
+        return {
+            "verified_sales_30d": total,
+            "collections_with_sales": collections,
+            "covered_collections": windows,
+        }
 
     def coverage(self, market, scope):
         return self.db.execute(
@@ -267,7 +337,10 @@ class SaleStore:
                 if observed and exact and observed[0] == amount and observed[2] <= source_at
                 else None
             )
-            comparisons.append((source_at, amount, exact, quality, gift, lag))
+            same_number = (
+                exact and quote.gift_number is not None and quote.gift_number == other_number
+            )
+            comparisons.append((source_at, amount, exact, quality, gift, lag, same_number))
         return tuple(
             _window(days, now, max_lag, coverage, comparisons, sampled=sampled)
             for days in (7, 14, 30)
@@ -291,6 +364,7 @@ def _window(days, now, max_lag, evidence, comparisons, *, sampled=False):
     if middle is not None and any(p > middle * 3 or p * 3 < middle for p in prices):
         flags.append("PRICE_OUTLIER")
     linked = {row[4]: row[5] for row in sample if row[5] is not None}
+    same_number = [row[1] for row in sample if row[6]]
     return SaleWindow(
         days,
         "COVERED_REPLAY" if coverage else "PARTIAL",
@@ -305,4 +379,7 @@ def _window(days, now, max_lag, evidence, comparisons, *, sampled=False):
         tuple(flags),
         len(linked),
         median(linked.values()) if linked else None,
+        len({row[4] for row in exact}),
+        len(same_number),
+        median(same_number) if same_number else None,
     )

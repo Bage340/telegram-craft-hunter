@@ -15,6 +15,9 @@ NOW = time()
 
 
 class Source:
+    async def history_page(self, collection, cursor):
+        return await self.page(collection, "trade", cursor, period="one_month")
+
     def __init__(self):
         self.calls = []
 
@@ -162,3 +165,71 @@ def test_sell_through_link_requires_ask_seen_before_sale_at_same_price(tmp_path)
             )[0].linked_sales
             == 0
         )
+
+
+def test_repeat_sales_keep_number_history_without_inflating_independent_support(tmp_path):
+    ask = Quote(
+        "portals",
+        COL,
+        "ask",
+        Decimal("10"),
+        "GRAM",
+        NOW,
+        attributes=TRAITS,
+        native_id=ASK,
+        gift_number=6289,
+    )
+    first = replace(
+        ask, side="trade", status="completed", source_at=NOW - 10, unit_price_verified=True
+    )
+    second = replace(first, source_at=NOW - 5, price=Decimal("12"))
+    other = replace(first, native_id=BID, gift_number=4759, source_at=NOW - 3)
+    with SaleStore(tmp_path / "sales.sqlite3") as store:
+        assert store.record("portals", COL, (first, second, other), cursor=None) == 3
+        window = store.windows(ask, now=NOW, sampled=True)[0]
+        assert window.count == 3 and window.distinct_exact == 2
+        assert window.exact_number_sales == 2 and window.exact_number_median == Decimal("11")
+
+
+def test_clean_head_recovers_orphaned_history_cursor(tmp_path):
+    rows = tuple(
+        Quote(
+            "portals",
+            COL,
+            "trade",
+            Decimal(5),
+            "GRAM",
+            NOW,
+            source_at=NOW - 100 - n,
+            native_id=f"gift-{n}",
+            status="completed",
+            unit_price_verified=True,
+        )
+        for n in range(40)
+    )
+
+    class FreshHead:
+        calls = []
+
+        async def history_page(self, collection, cursor):
+            self.calls.append(cursor)
+            offset = int(cursor or 0)
+            return Page(
+                MarketSnapshot("portals", "ok", rows[offset : offset + 20], rows=20),
+                str(offset + 16),
+                False,
+            )
+
+    async def exercise():
+        source = FreshHead()
+        with SaleStore(tmp_path / "sales.sqlite3") as sales:
+            sales.record("portals", COL, (), cursor="32", phase=(NOW - 400, False), chain={})
+            screen = MarketScreen(source, sales)
+            assert await screen._history(COL) == ""
+            assert sales.cursor("portals", COL) == "16"
+            assert sales.pending_portals_chains() == [(COL,)]
+            assert await screen._history(COL, deep_only=True) == ""
+            assert screen.counts["history_joined_pages"] == 1
+            assert source.calls == [None, "16"]
+
+    asyncio.run(exercise())

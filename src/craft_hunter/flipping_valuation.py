@@ -79,6 +79,21 @@ def _market(ask, gift, price, fee, *, strategy, sample, depth, confidence, deman
     )
 
 
+def _independent_matches(window):
+    if window is None:
+        return 0
+    return window.distinct_exact if window.distinct_exact is not None else window.exact
+
+
+def _resale_confidence(week, independent):
+    if week.coverage == "COVERED_REPLAY" and "PRICE_OUTLIER" not in week.flags:
+        if independent >= 12 and week.linked_sales >= 4:
+            return 0.88
+        if independent >= 8 and week.linked_sales >= 3:
+            return 0.72
+    return 0.8 if week.confidence == "MATCHED_TRAITS" else 0.65
+
+
 def _resale(ask, gift, rate, windows, policy, now):
     week = next((window for window in windows if window.days == 7), None)
     if not week or week.conservative_exit is None:
@@ -93,17 +108,18 @@ def _resale(ask, gift, rate, windows, policy, now):
         flow = cashflow(ask.price, week.conservative_exit, ZERO, fee, ZERO)
     except DecimalException:
         return Resale(reason="invalid_arithmetic")
+    independent = _independent_matches(week)
     evidence = _market(
         ask,
         gift,
         week.conservative_exit,
         fee,
         strategy="TRADE",
-        sample=week.exact,
+        sample=independent,
         depth=0,
-        confidence=0.8 if week.confidence == "MATCHED_TRAITS" else 0.65,
-        demand=min(1, week.exact / 8),
-        material=week.exact >= 3 and "PRICE_OUTLIER" not in week.flags,
+        confidence=_resale_confidence(week, independent),
+        demand=min(1, independent / 8),
+        material=independent >= 3 and "PRICE_OUTLIER" not in week.flags,
     )
     result = score_opportunity(gift, evidence, policy, now=now)
     if week.coverage != "COVERED_REPLAY":
@@ -118,6 +134,25 @@ def _resale(ask, gift, rate, windows, policy, now):
             reasons=("RELIST_SELL_THROUGH_UNVERIFIED",),
         )
     return Resale(week.conservative_exit, fee, flow, result)
+
+
+def best_paper_route(assessment):
+    scored = []
+    for route, verdict, flow in (
+        ("BID", assessment.bid_result, assessment.bid.cashflow),
+        ("TRADE", assessment.resale.result, assessment.resale.cashflow),
+    ):
+        if (
+            verdict
+            and verdict.status == "ACCEPT"
+            and verdict.tier in {"T1", "T2", "T3"}
+            and flow
+            and flow.profit > 0
+        ):
+            scored.append(
+                ((4 - int(verdict.tier[1]), route == "BID", flow.profit, flow.roi), route)
+            )
+    return max(scored, default=((0, False, ZERO, ZERO), None))
 
 
 def assess(ask, bids, rate, windows, policy, *, now):
@@ -135,7 +170,8 @@ def assess(ask, bids, rate, windows, policy, *, now):
     if bid.cashflow is not None:
         # Observed slot depth supports the conditional BID screen.
         # Comparable sales supply demand evidence for both strategies.
-        count = next((window.exact for window in windows if window.days == 7), 0)
+        week = next((window for window in windows if window.days == 7), None)
+        count = _independent_matches(week)
         depth = bid.bid.depth
         evidence = _market(
             ask,

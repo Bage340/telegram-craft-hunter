@@ -2,7 +2,7 @@ from dataclasses import replace
 from decimal import Decimal
 from uuid import UUID
 
-from craft_hunter.flipping_valuation import assess, make_policy
+from craft_hunter.flipping_valuation import assess, best_paper_route, make_policy
 from craft_hunter.market_history import SaleWindow
 from craft_hunter.markets import Quote
 from craft_hunter.portals_exit import POST_PURCHASE
@@ -66,3 +66,28 @@ def test_resale_requires_linked_sales_in_addition_to_covered_comparables():
     linked = replace(week, linked_sales=2, median_listed_seconds=350.0)
     result = assess(ask, (), Decimal(".02"), (linked,), policy, now=NOW).resale.result
     assert result.status == "ACCEPT" and result.tier == "T3"
+
+
+def test_strong_linked_resale_can_reach_t1_without_relaxing_floors():
+    ask = quote("ask", "10", unlocked=True, single_gift=True, fiat_in_progress=False)
+    bid = quote("bid", "12", scope="broad", expiry_known=True)
+    week = SaleWindow(
+        7,
+        "COVERED_REPLAY",
+        12,
+        12,
+        Decimal("20"),
+        Decimal("20"),
+        Decimal("19"),
+        exact=12,
+        distinct_exact=12,
+        linked_sales=4,
+        flags=("COMPOSITE_DEDUP",),
+    )
+    priced = assess(ask, (bid,), Decimal(".02"), (week,), make_policy(), now=NOW)
+    assert priced.resale.result.tier == "T1" and priced.bid_result.tier == "T2"
+    assert best_paper_route(priced)[1] == "TRADE"
+    thin = replace(week, linked_sales=2)
+    guarded = assess(ask, (bid,), Decimal(".02"), (thin,), make_policy(), now=NOW)
+    assert guarded.resale.result.status == "REJECT"
+    assert best_paper_route(guarded)[1] == "BID"

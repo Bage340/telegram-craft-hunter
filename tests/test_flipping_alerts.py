@@ -198,3 +198,22 @@ def test_cancelled_send_is_never_dispatched_and_can_be_retried(tmp_path, monkeyp
             assert outcome.status == "sent" and requests == ["sendPhoto"]
 
     asyncio.run(exercise())
+
+
+def test_trait_labels_follow_meaning_and_preserve_reported_rarity():
+    ask = Quote(
+        "portals",
+        COL,
+        "ask",
+        Decimal(10),
+        "GRAM",
+        100.0,
+        attributes=(("symbol", "Bat"), ("model", "Mask"), ("backdrop", "Black")),
+        raw_attributes=(
+            '[{"type":"symbol","value":"Bat","rarity_per_mille":0.4},'
+            '{"type":"model","value":"Mask","rarity_per_mille":2},'
+            '{"type":"backdrop","value":"Black","rarity_per_mille":1}]'
+        ),
+    )
+    text, _ = flipping_cards.card(ask, (), "key", now=100)
+    assert "Mask (0.2%) / Black (0.1%) / Bat (0.04%)" in text
