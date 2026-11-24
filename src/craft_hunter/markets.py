@@ -74,6 +74,7 @@ class Quote:
     single_gift: bool | None = None
     fiat_in_progress: bool | None = None
     expiry_known: bool = False
+    market_floor: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -133,6 +134,16 @@ def _money(value: object) -> Decimal:
     return number
 
 
+def _optional_market_floor(row):
+    value = row.get("floor_price")
+    if not isinstance(value, str):
+        return None
+    try:
+        return _money(value)
+    except (ValueError, InvalidOperation):
+        return None
+
+
 def _timestamp(value: object) -> float | None:
     if value is None:
         return None
@@ -180,7 +191,7 @@ class PortalsAdapter:
 
     def fetch(
         self,
-        collection_id: str,
+        collection_id: str | None,
         side: Side,
         *,
         now: float,
@@ -191,6 +202,7 @@ class PortalsAdapter:
         book_limit: int = 20,
         ask_traits: Mapping[str, str] | None = None,
         newest: bool = False,
+        chronological: bool = False,
     ) -> MarketSnapshot:
         if bid_scope not in (None, "broad", "trait") or (bid_scope and side != "bid"):
             raise ValueError("Invalid book scope")
@@ -205,7 +217,11 @@ class PortalsAdapter:
             raise ValueError("Invalid listing trait filter")
         if self.requires_key and not self._key:
             return MarketSnapshot(self.market, "unavailable", reason="auth_required")
-        UUID(collection_id)
+        if collection_id is None:
+            if side != "ask" or not newest or offset or listing_id is not None or ask_traits:
+                raise ValueError("Market-wide reading is limited to the newest listed page")
+        else:
+            UUID(collection_id)
         if newest and (side != "ask" or listing_id is not None):
             raise ValueError("Newest ordering requires an ask page")
         max_offset = 100_000 if newest else 700
@@ -225,7 +241,9 @@ class PortalsAdapter:
             "trade": "/market/actions/",
             "config": "/market/config",
         }
-        params = {"collection_id": collection_id, "limit": "20"}
+        params = {"limit": "20"}
+        if collection_id is not None:
+            params["collection_id"] = collection_id
         if side == "ask":
             ordering = "listed_at desc" if newest else "price asc"
             params.update(status="listed", sort_by=ordering, offset=str(offset))
@@ -237,6 +255,8 @@ class PortalsAdapter:
             # The live API accepts the filter alias 'buy', while returned completed
             # events are named 'purchase'. A requested period was not validated live.
             params.update(action_types="buy", offset=str(offset))
+            if chronological:
+                params["sort_by"] = "created_at desc"
             if period is not None:
                 params["period"] = period
         elif side == "config":
@@ -271,7 +291,9 @@ class PortalsAdapter:
             else {},
         )
 
-    def _parse(self, payload: object, collection: str, side: Side, now: float) -> MarketSnapshot:
+    def _parse(
+        self, payload: object, collection: str | None, side: Side, now: float
+    ) -> MarketSnapshot:
         if side == "config":
             value = Decimal(payload["commission"])
             if (
@@ -319,11 +341,12 @@ class PortalsAdapter:
             nft = trade_gift if side == "trade" else row
             if (
                 not isinstance(nft, dict)
-                or nft["collection_id"] != collection
+                or (collection is not None and nft["collection_id"] != collection)
                 or not isinstance(nft["id"], str)
                 or not nft["id"]
             ):
                 raise ValueError("Invalid quote identity")
+            row_collection = collection or str(UUID(nft["collection_id"]))
             price = _money(row["price" if side == "ask" else "amount"])
             depth, scope, expiry, owned = 1, "item", None, None
             if side == "bid":
@@ -380,7 +403,7 @@ class PortalsAdapter:
             quotes.append(
                 Quote(
                     self.market,
-                    collection,
+                    row_collection,
                     side,
                     price,
                     "GRAM",
@@ -413,6 +436,7 @@ class PortalsAdapter:
                     if side == "ask" and type(row.get("fiat_purchase_in_progress")) is bool
                     else None,
                     expiry_known=side == "bid" and "expires_at" in row,
+                    market_floor=_optional_market_floor(row) if side == "ask" else None,
                     raw_attributes=json.dumps(
                         row["scope"]
                         if side == "bid" and isinstance(row["scope"], dict)
@@ -461,6 +485,8 @@ def _decode(payload: str) -> MarketSnapshot:
     quotes = []
     for row in data.pop("quotes"):
         row["price"], row["fees"] = Decimal(row["price"]), _fees(row["fees"])
+        if row.get("market_floor") is not None:
+            row["market_floor"] = Decimal(row["market_floor"])
         row["attributes"] = tuple(tuple(a) for a in row["attributes"])
         row["unknown_reasons"] = tuple(row["unknown_reasons"])
         quotes.append(Quote(**row))

@@ -3,9 +3,9 @@
 import json
 import sqlite3
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
-from decimal import Decimal
+from decimal import Decimal, DecimalException
 
 CATALOG_TTL = 6 * 3600
 CATALOG_MAX_AGE = 24 * 3600
@@ -13,6 +13,8 @@ HEAD_INTERVAL = 300
 BACKFILL_INTERVAL = 6 * 3600
 FRESH_FOR = 120
 FEE_TTL = 600
+FLOOR_INTERVAL = 900
+MARKET_HEAD_INTERVAL = 60
 PAUSE_REASONS = {"rate_limited", "access_blocked", "auth_rejected", "auth_required"}
 
 
@@ -49,6 +51,9 @@ class ListingStore:
                 at REAL NOT NULL, price TEXT NOT NULL, currency TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS listing_events_listing ON listing_events(listing,at);
+            CREATE TABLE IF NOT EXISTS listing_floor_scan(
+                collection TEXT PRIMARY KEY, at REAL NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS listing_scan_fee(
                 id INTEGER PRIMARY KEY CHECK(id=1), observed_at REAL NOT NULL, rate TEXT NOT NULL
             );
@@ -104,6 +109,43 @@ class ListingStore:
             (now - HEAD_INTERVAL, now - 30, now - HEAD_INTERVAL, limit),
         ).fetchall()
 
+    def floor_due(self, now):
+        row = self.db.execute(
+            """SELECT c.id FROM market_collections c
+               LEFT JOIN listing_floor_scan f ON f.collection=c.id
+               WHERE c.active=1 AND c.last_head IS NOT NULL AND
+                 (f.at IS NULL OR f.at<=?)
+               ORDER BY f.at NULLS FIRST, c.volume DESC NULLS LAST, c.id LIMIT 1""",
+            (now - FLOOR_INTERVAL,),
+        ).fetchone()
+        return row[0] if row else None
+
+    def record_floor(self, collection, page, now):
+        worth = Counter()
+        quotes = {q.native_id: q for q in page.snapshot.quotes if q.native_id}
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO listing_floor_scan VALUES(?,?)", (collection, now)
+            )
+            if page.snapshot.status in {"ok", "empty"}:
+                for quote in quotes.values():
+                    worth[self._record(quote)] += 1
+        return worth
+
+    def record_market_head(self, snapshot, now):
+        counts = Counter()
+        changed = defaultdict(list)
+        quotes = {q.native_id: q for q in snapshot.quotes if q.native_id}
+        with self.db:
+            self._stamp("market_head", now)
+            if snapshot.status in {"ok", "empty"}:
+                for quote in quotes.values():
+                    outcome = self._record(quote)
+                    counts[outcome] += 1
+                    if outcome in {"new", "price_changed"}:
+                        changed[quote.collection_id].append(quote)
+        return counts, changed
+
     def cached_fee(self, now):
         row = self.db.execute(
             "SELECT rate FROM listing_scan_fee WHERE id=1 AND observed_at BETWEEN ? AND ?",
@@ -118,6 +160,14 @@ class ListingStore:
             self.db.execute(
                 "INSERT OR REPLACE INTO listing_scan_fee VALUES(1,?,?)", (now, str(rate))
             )
+
+    def active_collection(self, collection):
+        return (
+            self.db.execute(
+                "SELECT 1 FROM market_collections WHERE id=? AND active=1", (collection,)
+            ).fetchone()
+            is not None
+        )
 
     def commission(self, collection):
         row = self.db.execute(
@@ -236,12 +286,32 @@ class ListingStore:
         }
 
 
+def _watch_priority(quotes):
+    ratios = []
+    for quote in quotes:
+        if quote.market_floor is not None:
+            try:
+                ratios.append(quote.price / quote.market_floor)
+            except DecimalException:
+                continue
+    return min(ratios, default=Decimal("Infinity")), -len(quotes)
+
+
 async def scan_catalog(
-    source, store, *, page_budget=4, clock=time.time, screen=None, keep_scanning=None
+    source,
+    store,
+    *,
+    page_budget=4,
+    clock=time.time,
+    screen=None,
+    keep_scanning=None,
+    cheap_sample=False,
+    market_watch=False,
 ):
     started = clock()
     calls, changes, scanned = [], Counter(), set()
     reason = ""
+    watch_changes = 0
     catalog_at = store.stamp("catalog", float("-inf"))
     if store.stamp("retry", 0) > started:
         reason = "source_cooldown"
@@ -260,16 +330,71 @@ async def scan_catalog(
         reason not in PAUSE_REASONS | {"source_cooldown"}
         and started - catalog_at <= CATALOG_MAX_AGE
     ):
-        for collection, offset in store.due(clock(), page_budget):
+        watch_due = (
+            market_watch
+            and page_budget >= 4
+            and started - store.stamp("market_head", float("-inf")) >= MARKET_HEAD_INTERVAL
+            and (not keep_scanning or keep_scanning())
+        )
+        if watch_due:
+            head = await source.market_head()
+            now = clock()
+            page_budget -= 1
+            counted, groups = store.record_market_head(head, now)
+            changes.update(counted)
+            watch_changes = counted["new"] + counted["price_changed"]
+            calls.append(
+                {
+                    "side": "market_head",
+                    "status": head.status,
+                    "reason": head.reason,
+                    "rows": head.rows,
+                    "collections": len({q.collection_id for q in head.quotes}),
+                }
+            )
+            if head.reason in PAUSE_REASONS:
+                reason = head.reason
+                store.pause(max(now + (30 if reason == "rate_limited" else 300), head.retry_at))
+                page_budget = 0
+            elif groups and screen is not None and (not keep_scanning or keep_scanning()):
+                candidates = {}
+                for collection, quotes in groups.items():
+                    if not store.active_collection(collection):
+                        continue
+                    filtered = [q for q in quotes if screen.filters is None or screen.filters(q)]
+                    if filtered:
+                        candidates[collection] = filtered
+                if candidates:
+                    collection, quotes = min(
+                        candidates.items(), key=lambda item: _watch_priority(item[1])
+                    )
+                    pause = await screen.page(
+                        collection, quotes, store.commission(collection), sample="market_head"
+                    )
+                    if pause:
+                        reason = pause
+                        store.pause(clock() + 30)
+                        page_budget = 0
+        floor = store.floor_due(clock()) if cheap_sample and page_budget > 1 else None
+        jobs = [(floor, None, True)] if floor else []
+        rotation = store.due(clock(), page_budget)
+        for collection, offset in rotation:
+            if collection != floor and len(jobs) < page_budget:
+                jobs.append((collection, offset, False))
+        for collection, offset, cheapest in jobs:
             if keep_scanning and not keep_scanning():
                 reason = "paused"
                 break
-            page = await source.listing_page(collection, offset)
+            page = (
+                await source.floor_page(collection)
+                if cheapest
+                else await source.listing_page(collection, offset)
+            )
             snapshot = page.snapshot
             now = clock()
             calls.append(
                 {
-                    "side": "ask",
+                    "side": "ask_floor" if cheapest else "ask",
                     "collection": collection,
                     "cursor": offset,
                     "status": snapshot.status,
@@ -277,14 +402,18 @@ async def scan_catalog(
                     "rows": snapshot.rows,
                 }
             )
+            if cheapest:
+                changes.update(store.record_floor(collection, page, now))
             if snapshot.status in {"ok", "empty"}:
                 scanned.add(collection)
-                changes.update(store.record(collection, offset, page, now))
+                if not cheapest:
+                    changes.update(store.record(collection, offset, page, now))
                 if screen is not None:
                     pause = await screen.page(
                         collection,
                         snapshot.quotes,
                         store.commission(collection),
+                        sample="ask_floor" if cheapest else "ask",
                     )
                     if pause:
                         reason = pause
@@ -292,15 +421,21 @@ async def scan_catalog(
                         break
                 continue
             reason = snapshot.reason
-            store.failed(collection, reason, now)
+            if not cheapest:
+                store.failed(collection, reason, now)
             if reason in PAUSE_REASONS:
                 store.pause(max(now + (30 if reason == "rate_limited" else 300), snapshot.retry_at))
                 break
+        if screen is not None and not reason:
+            reason = await screen.backfill(store)
+            if reason:
+                store.pause(clock() + 30)
     return {
         "status": "unavailable" if reason and not scanned else "READ_ONLY",
         "reason": reason,
         "calls": calls,
         "collections_this_cycle": len(scanned),
+        "market_head_changes": watch_changes,
         "new_listings": changes["new"],
         "price_changes": changes["price_changed"],
         "unchanged_listings": changes["unchanged"],

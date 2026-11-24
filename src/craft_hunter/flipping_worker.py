@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sqlite3
 import time
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -115,6 +116,12 @@ class FlippingWorker:
                     f" · лоты {last['tracked_listings']}"
                     f" · свежие при скане {last['fresh_listings']}"
                 )
+                if corpus := last.get("sales_corpus"):
+                    covered = corpus["covered_collections"]
+                    lines.append(
+                        f"Продажи за 30 дн. {corpus['verified_sales_30d']}"
+                        f" · полный охват 7/14/30: {covered['7']}/{covered['14']}/{covered['30']}"
+                    )
                 valuation = last.get("valuation", {})
                 routes = ("bid", "resale")
                 candidates = sum(
@@ -137,6 +144,8 @@ class FlippingWorker:
                     lines.append(f"{market.upper()} · {label} {count} · текущих котировок 0")
                 elif posts.get("reason"):
                     lines.append(f"{market.upper()} · канал: {posts['reason']}")
+            if market == "tonnel" and (reported := last.get("reported_sales")):
+                lines.append(f"Tonnel · публикации продаж {reported.get('sample', 0)}")
             if market == "tonnel" and last.get("coverage"):
                 lines.append("Tonnel replay: " + " … ".join(last["coverage"]))
             market_buttons.append(
@@ -211,7 +220,7 @@ class FlippingWorker:
                 )
         except InstanceBusy:
             self._health("SCANNER_BUSY")
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, sqlite3.OperationalError) as exc:
             self._health("SCAN_FAILED", reason=type(exc).__name__)
         else:
             self.store.set_state("flipping_last_scan", {"at": time.time(), "markets": result})

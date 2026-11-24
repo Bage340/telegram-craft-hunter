@@ -142,3 +142,97 @@ def test_fee_cache_retains_exact_rate_only_inside_ttl(tmp_path):
         assert store.cached_fee(1100) == Decimal("0.020019")
         assert store.cached_fee(999) is None
         assert store.cached_fee(1601) is None
+
+
+def test_mixed_sampling_uses_a_slot_for_floor_without_advancing_listing_cursor(tmp_path):
+    async def exercise():
+        class MixedSource(Source):
+            async def floor_page(self, key):
+                self.calls.append(("floor", key))
+                return response(ask(key, "cheap", price="1"))
+
+        source = MixedSource()
+        source.pages[(B, None)] = response(ask(B, "list"), next_cursor="16")
+        with ListingStore(tmp_path / "listings.sqlite3") as store:
+            await scan_catalog(source, store, page_budget=1, cheap_sample=True, clock=lambda: 1000)
+            report = await scan_catalog(
+                source, store, page_budget=2, cheap_sample=True, clock=lambda: 1030
+            )
+            assert len(report["calls"]) == 2
+            assert report["calls"][0]["side"] == "ask_floor"
+            assert source.calls[-2:] == [("floor", B), (A, None)]
+            assert store.db.execute(
+                "SELECT cursor FROM market_collections WHERE id=?", (B,)
+            ).fetchone() == ("16",)
+
+    asyncio.run(exercise())
+
+
+def test_market_head_reserves_one_slot_and_deduplicates_on_resume(tmp_path):
+    async def exercise():
+        class WatchSource(Source):
+            async def market_head(self):
+                self.calls.append("watch")
+                return response(ask(B, "watch-lot")).snapshot
+
+        source = WatchSource()
+        with ListingStore(tmp_path / "listings.sqlite3") as store:
+            first = await scan_catalog(
+                source, store, page_budget=4, market_watch=True, clock=lambda: 1000
+            )
+            assert first["market_head_changes"] == 1
+            assert [call["side"] for call in first["calls"]] == [
+                "catalog",
+                "market_head",
+                "ask",
+                "ask",
+            ]
+            within = await scan_catalog(
+                source, store, page_budget=4, market_watch=True, clock=lambda: 1030
+            )
+            assert not within["calls"]
+            after = await scan_catalog(
+                source, store, page_budget=4, market_watch=True, clock=lambda: 1060
+            )
+            assert after["market_head_changes"] == 0 and after["unchanged_listings"] == 1
+
+    asyncio.run(exercise())
+
+
+def test_watch_prioritizes_selected_collections_but_records_all(tmp_path):
+    async def exercise():
+        class WatchSource(Source):
+            async def market_head(self):
+                cheaper = replace(ask(B, "cheaper", price="1"), market_floor=Decimal("2"))
+                allowed = replace(ask(A, "allowed", price="2"), market_floor=Decimal("2"))
+                return response(cheaper, allowed).snapshot
+
+        class Selected:
+            checks = []
+
+            @staticmethod
+            def filters(quote):
+                return quote.collection_id == A
+
+            async def page(self, collection, quotes, commission, *, sample):
+                if sample == "market_head":
+                    self.checks.append((collection, len(quotes)))
+                return ""
+
+            async def backfill(self, store):
+                return ""
+
+        screen = Selected()
+        with ListingStore(tmp_path / "market.sqlite") as store:
+            report = await scan_catalog(
+                WatchSource(),
+                store,
+                page_budget=4,
+                market_watch=True,
+                screen=screen,
+                clock=lambda: 1000,
+            )
+            assert report["market_head_changes"] == 2
+            assert screen.checks == [(A, 1)]
+
+    asyncio.run(exercise())

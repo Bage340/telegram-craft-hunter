@@ -173,6 +173,9 @@ class PortalsSource:
             return "catalog_schema_error", ()
         return "ok", tuple(catalog.values())
 
+    def market_head(self):
+        return self.adapter.fetch(None, "ask", now=time.time(), newest=True)
+
     def listing_page(self, collection, cursor):
         offset = int(cursor or 0)
         result = self.adapter.fetch(collection, "ask", now=time.time(), offset=offset, newest=True)
@@ -180,6 +183,24 @@ class PortalsSource:
         terminal = ok and result.rows < 20
         follow = str(offset + 16) if ok and not terminal and offset + 16 <= 100_000 else None
         return Page(result, follow, terminal)
+
+    def history_page(self, collection, cursor):
+        offset = int(cursor or 0)
+        result = self.adapter.fetch(
+            collection,
+            "trade",
+            now=time.time(),
+            offset=offset,
+            period="one_month",
+            chronological=True,
+        )
+        ok = result.status in {"ok", "empty"}
+        terminal = ok and result.rows < 20
+        follow = str(offset + 16) if ok and not terminal and offset + 16 <= 700 else None
+        return Page(result, follow, terminal)
+
+    def floor_page(self, collection):
+        return self.page(collection, "ask")
 
     def scoped_asks(self, collection, traits):
         return self.adapter.fetch(collection, "ask", now=time.time(), ask_traits=traits)
@@ -340,8 +361,17 @@ class AsyncSource:
     async def collections(self):
         return await self._run("collections")
 
+    async def market_head(self):
+        return await self._run("market_head")
+
     async def listing_page(self, collection, cursor):
         return await self._run("listing_page", collection, cursor)
+
+    async def history_page(self, collection, cursor):
+        return await self._run("history_page", collection, cursor)
+
+    async def floor_page(self, collection):
+        return await self._run("floor_page", collection)
 
     async def scoped_asks(self, collection, traits):
         return await self._run("scoped_asks", collection, traits)

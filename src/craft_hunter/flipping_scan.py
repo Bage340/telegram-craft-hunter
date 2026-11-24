@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import sqlite3
 import time
 from collections import Counter
 from datetime import UTC, datetime
@@ -17,6 +18,7 @@ from .paths import project_root
 from .portals_catalog import ListingStore, scan_catalog
 from .portals_exit import exit_summary, match_exit, resolve_seller_rate
 from .tonnel_announcements import TONNEL_ANNOUNCEMENTS
+from .tonnel_sale_posts import TONNEL_REPORTED_SALES
 from .vault import restrict_directory
 
 
@@ -280,8 +282,17 @@ async def run(
                         reports["tonnel"]["public_posts"] = await TONNEL_ANNOUNCEMENTS.collect(
                             folder
                         )
-                except (OSError, ValueError, KeyError) as exc:
+                except (OSError, ValueError, KeyError, sqlite3.OperationalError) as exc:
                     reports["tonnel"] = {"status": "HISTORY_ONLY", "reason": type(exc).__name__}
+                if not keep_scanning or keep_scanning():
+                    try:
+                        posts = await TONNEL_REPORTED_SALES.collect(folder)
+                        reports["tonnel"]["reported_sales"] = posts
+                    except (OSError, ValueError, sqlite3.OperationalError) as exc:
+                        reports["tonnel"]["reported_sales"] = {
+                            "status": "unavailable",
+                            "reason": type(exc).__name__,
+                        }
             if "portals" in active and (not keep_scanning or keep_scanning()):
                 try:
                     if collection is None:
@@ -306,9 +317,14 @@ async def run(
                                 page_budget=portals_pages,
                                 screen=screen,
                                 keep_scanning=keep_scanning,
+                                cheap_sample=not listings_only,
+                                market_watch=not listings_only,
                             )
                             if screen is not None:
                                 report["valuation"] = screen.summary()
+                                report["sales_corpus"] = store.verified_sample(
+                                    "portals", now=time.time()
+                                )
                             reports["portals"] = report
                     else:
                         reports["portals"], _ = await collect_portals(
@@ -318,20 +334,25 @@ async def run(
                             portals_pages,
                             acceptance=acceptance,
                         )
-                except (OSError, KeyError, ValueError) as exc:
+                except (OSError, KeyError, ValueError, sqlite3.OperationalError) as exc:
                     reports["portals"] = {"status": "unavailable", "reason": type(exc).__name__}
             if "mrkt" in active and (not keep_scanning or keep_scanning()):
                 result = await active["mrkt"].page(collection, "ask")
                 reports["mrkt"] = {"status": "ACCESS_BLOCKED", "reason": result.snapshot.reason}
                 try:
                     reports["mrkt"]["public_posts"] = await MRKT_REPORTED_SALES.collect(folder)
-                except (OSError, ValueError) as exc:
+                except (OSError, ValueError, sqlite3.OperationalError) as exc:
                     reports["mrkt"]["public_posts"] = {
                         "status": "unavailable",
                         "reason": type(exc).__name__,
                     }
     finally:
-        await asyncio.gather(*(source.close() for source in active.values()))
+        closed = await asyncio.gather(
+            *(source.close() for source in active.values()), return_exceptions=True
+        )
+        for market, outcome in zip(active, closed, strict=True):
+            if isinstance(outcome, Exception):
+                reports.setdefault(market, {})["cleanup_error"] = type(outcome).__name__
     return reports
 
 

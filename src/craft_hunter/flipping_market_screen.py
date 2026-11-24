@@ -1,15 +1,16 @@
 """Bounded multi-listing analysis for a priced Portals page."""
 
 import time
-from collections import Counter
-from dataclasses import replace
+from collections import Counter, defaultdict
+from dataclasses import asdict, replace
 from uuid import UUID
 
-from .flipping_valuation import assess, make_policy
+from .flipping_valuation import assess, best_paper_route, make_policy
 from .market_history import DAY
 from .markets import FeeSchedule
 from .portals_catalog import PAUSE_REASONS
 from .portals_exit import resolve_seller_rate
+from .portals_history_chain import HistoryChain, check_history_page, extend_history
 from .valuation import classify_number
 
 
@@ -41,6 +42,9 @@ class MarketScreen:
         self.rejections = Counter()
         self.seen = set()
         self.best = {}
+        self.sample_type = "ask"
+        self.by_sample = Counter()
+        self.history_visited = set()
 
     def _check(self, side, result):
         self.calls.append(
@@ -48,54 +52,70 @@ class MarketScreen:
         )
         return result.reason if result.reason in PAUSE_REASONS else ""
 
-    async def _history(self, collection):
-        started = time.time()
-        stored = self.sales.cursor("portals", collection)
-        head_at, last_head = self.sales.scan_phase("portals", collection)
-        head_due = started - head_at >= 300
-        if stored is None and not head_due:
+    async def backfill(self, listings):
+        if self.keep_scanning and not self.keep_scanning():
             return ""
-        head = stored is None or (head_due and not last_head)
+        for (collection,) in self.sales.pending_portals_chains():
+            if collection not in self.history_visited and listings.active_collection(collection):
+                self.sales.record_backfill_attempt(collection, time.time())
+                self.counts["independent_history_reads"] += 1
+                return await self._history(collection, deep_only=True)
+        return ""
+
+    async def _history(self, collection, *, deep_only=False):
+        started = time.time()
+        self.history_visited.add(collection)
+        checkpoint = self.sales.portals_chain(collection)
+        earlier = None
+        if checkpoint:
+            earlier = HistoryChain(**{**checkpoint, "tail": tuple(checkpoint["tail"])})
+        stored = self.sales.cursor("portals", collection) if checkpoint is not None else None
+        head_at, last_head = self.sales.scan_phase("portals", collection)
+        head_due = checkpoint is None or started - head_at >= 300
+        if stored is None and (deep_only or not head_due):
+            return ""
+        head = not deep_only and (stored is None or (head_due and not last_head))
         cursor = None if head else stored
-        page = await self.source.page(collection, "trade", cursor, period="one_month")
+        page = await self.source.history_page(collection, cursor)
         result = page.snapshot
         pause = self._check("trade", result)
-        if result.status in {"ok", "empty"}:
-            next_cursor = page.next_cursor if page.next_cursor != cursor else None
-            keep_cursor = stored if head and not page.terminal and stored else next_cursor
-            self.counts["history_new"] += self.sales.record(
-                "portals",
-                collection,
-                result.quotes,
-                cursor=keep_cursor,
-                reset_cursor=keep_cursor is None,
-                phase=(started if head else head_at, head),
-            )
-            self.counts["history_rows"] += result.rows
-            if head and self._complete_month_head(page, started):
-                oldest = min(quote.source_at for quote in result.quotes)
-                self.sales.cover("portals", collection, oldest, started)
+        if result.status not in {"ok", "empty"}:
+            return pause
+
+        checked = check_history_page(page, started)
+        verified = None
+        if checked is not None and (head or (earlier and earlier.next_cursor == cursor)):
+            verified = extend_history(checked, None if head else earlier, started)
+        if verified is None:
+            self.counts["history_partial_pages"] += 1
+        else:
+            self.counts["history_verified_pages"] += 1
+            self.counts["history_joined_pages"] += not head
+        next_cursor = page.next_cursor if page.next_cursor != cursor else None
+        keep_deep = (
+            head and stored is not None and not page.terminal and (earlier or verified is None)
+        )
+        saved = earlier if keep_deep else verified
+        keep_cursor = stored if keep_deep else next_cursor
+        self.counts["history_new"] += self.sales.record(
+            "portals",
+            collection,
+            result.quotes,
+            cursor=keep_cursor,
+            reset_cursor=keep_cursor is None,
+            phase=(started if head else head_at, head),
+            chain=asdict(saved) if saved else {},
+        )
+        self.counts["history_rows"] += result.rows
+        self.counts["history_verified_rows"] += sum(q.unit_price_verified for q in result.quotes)
+        if verified and verified.oldest <= verified.head_at:
+            self.sales.cover("portals", collection, verified.oldest, verified.head_at)
+            if head and page.terminal:
                 self.counts["terminal_history_heads"] += 1
         return pause
 
-    @staticmethod
-    def _complete_month_head(page, started):
-        result = page.snapshot
-        return (
-            page.terminal
-            and page.next_cursor is None
-            and bool(result.quotes)
-            and result.rows < 20
-            and result.rows == result.excluded_bundle_rows + len(result.quotes)
-            and all(
-                quote.unit_price_verified
-                and quote.source_at is not None
-                and started - 32 * DAY <= quote.source_at <= started
-                for quote in result.quotes
-            )
-        )
-
-    async def page(self, collection, quotes, zero_commission):
+    async def page(self, collection, quotes, zero_commission, *, sample="ask"):
+        self.sample_type = sample
         candidates = []
         for quote in quotes:
             if quote.native_id in self.seen:
@@ -131,18 +151,29 @@ class MarketScreen:
                 bids.extend(bid for bid in book.quotes if bid.scope == scope)
         rate = resolve_seller_rate(self.fees, zero_commission) if self.fees else None
         now = time.time()
-        history = self.sales.comparables(candidates[0], now=now)
+        past = defaultdict(list)
+        for row in self.sales.comparables(candidates[0], now=now):
+            traits, number = row[2], row[4]
+            key = (
+                traits.get("model"),
+                traits.get("backdrop"),
+                classify_number(number).pattern_class,
+            )
+            past[key].append(row)
         listings = (
             self.listing_store.listing_observations(collection, now - 7 * DAY)
             if self.listing_store
             else {}
         )
         windows_cache = {}
+        accepted = []
         for ask in candidates:
             traits = tuple(sorted(ask.attributes))
             number = classify_number(ask.gift_number, now=now).pattern_class
-            key = (traits, number)
+            key = (traits, number, ask.gift_number)
             if key not in windows_cache:
+                values = dict(traits)
+                history = past[(values.get("model"), values.get("backdrop"), number)]
                 windows_cache[key] = self.sales.windows(
                     ask, now=now, sampled=True, history=history, listings=listings
                 )
@@ -153,8 +184,14 @@ class MarketScreen:
                 resale=replace(assessment.resale, result=self._tier(assessment.resale.result)),
             )
             self._record(assessment)
-            if self.notify and (not self.keep_scanning or self.keep_scanning()):
-                await self.notify(self, assessment)
+            if self.notify:
+                priority, route = best_paper_route(assessment)
+                if route:
+                    accepted.append((priority, assessment))
+        for _, assessment in sorted(accepted, key=lambda pair: pair[0], reverse=True):
+            if self.keep_scanning and not self.keep_scanning():
+                break
+            await self.notify(self, assessment)
         return ""
 
     def _tier(self, result):
@@ -164,6 +201,7 @@ class MarketScreen:
 
     def _record(self, result):
         self.counts["assessed"] += 1
+        self.by_sample[self.sample_type] += 1
         self.counts["asks_with_comparables"] += any(window.observed for window in result.windows)
         self._strategy(
             "bid", self.bid, result, result.bid.cashflow, result.bid_result, result.bid.blockers
@@ -180,6 +218,8 @@ class MarketScreen:
     def _strategy(self, strategy, counts, assessment, flow, result, missing):
         counts["valued"] += flow is not None
         counts["positive"] += bool(flow and flow.profit > 0)
+        counts["nonpositive"] += bool(flow and flow.profit <= 0)
+        counts["unpriced"] += flow is None
         if flow and (strategy not in self.best or flow.profit > self.best[strategy][0].profit):
             self.best[strategy] = (flow, assessment.ask)
         if result and result.status == "ACCEPT":
@@ -193,6 +233,7 @@ class MarketScreen:
         return {
             **dict(self.counts),
             "calls": self.calls,
+            "assessed_by_sample": dict(self.by_sample),
             "bid": dict(self.bid),
             "resale": dict(self.resale),
             "rejections": dict(self.rejections),
