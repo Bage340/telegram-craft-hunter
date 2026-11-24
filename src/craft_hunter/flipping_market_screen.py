@@ -2,6 +2,7 @@
 
 import time
 from collections import Counter
+from dataclasses import replace
 from uuid import UUID
 
 from .flipping_valuation import assess, make_policy
@@ -12,11 +13,20 @@ from .valuation import classify_number
 
 class MarketScreen:
     def __init__(
-        self, source, sales, *, policy=None, notify=None, keep_scanning=None, filters=None
+        self,
+        source,
+        sales,
+        *,
+        policy=None,
+        notify=None,
+        keep_scanning=None,
+        filters=None,
+        enabled_tiers=None,
     ):
         self.source, self.sales = source, sales
         self.policy = policy or make_policy()
         self.notify, self.keep_scanning, self.filters = notify, keep_scanning, filters
+        self.enabled_tiers = {"T1", "T2", "T3"} if enabled_tiers is None else set(enabled_tiers)
         self.fees = None
         self.attempted_config = False
         self.calls = []
@@ -70,6 +80,8 @@ class MarketScreen:
                 return pause
             if result.status == "ok":
                 self.fees = result.fees
+        if self.keep_scanning and not self.keep_scanning():
+            return ""
         if pause := await self._history(collection, head):
             return pause
         bids = []
@@ -92,10 +104,20 @@ class MarketScreen:
             if key not in windows_cache:
                 windows_cache[key] = self.sales.windows(ask, now=now, sampled=True, history=history)
             assessment = assess(ask, bids, rate, windows_cache[key], self.policy, now=now)
+            assessment = replace(
+                assessment,
+                bid_result=self._tier(assessment.bid_result),
+                resale=replace(assessment.resale, result=self._tier(assessment.resale.result)),
+            )
             self._record(assessment)
             if self.notify and (not self.keep_scanning or self.keep_scanning()):
                 await self.notify(self, assessment)
         return ""
+
+    def _tier(self, result):
+        if result and result.status == "ACCEPT" and result.tier not in self.enabled_tiers:
+            return replace(result, status="REJECT", reasons=("TIER_DISABLED",))
+        return result
 
     def _record(self, result):
         self.counts["assessed"] += 1
@@ -121,7 +143,7 @@ class MarketScreen:
             counts["paper_candidates"] += 1
         else:
             for reason in result.reasons if result else missing:
-                if reason:
+                if reason and reason not in {"CONDITIONAL_BID", "ESTIMATED_EXIT_FROM_TRADES"}:
                     self.rejections[strategy + ":" + reason] += 1
 
     def summary(self):

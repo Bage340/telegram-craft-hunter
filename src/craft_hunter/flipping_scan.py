@@ -15,6 +15,7 @@ from .market_history import SaleStore
 from .paths import project_root
 from .portals_catalog import ListingStore, scan_catalog
 from .portals_exit import exit_summary, match_exit, resolve_seller_rate
+from .tonnel_announcements import collect_announcements
 from .vault import restrict_directory
 
 
@@ -26,7 +27,7 @@ def _stamp(value):
     return datetime.fromtimestamp(value, UTC).isoformat() if value is not None else None
 
 
-async def collect_tonnel(source, store, page_budget):
+async def collect_tonnel(source, store, page_budget, *, keep_scanning=None):
     market, scope = "tonnel", "*"
     started = time.time()
     gate = store.access_gate(market, started)
@@ -40,6 +41,9 @@ async def collect_tonnel(source, store, page_budget):
     for index in range(page_budget):
         if index:
             await asyncio.sleep(1.1)
+        if keep_scanning and not keep_scanning():
+            reason = "paused"
+            break
         page = await source.page(scope, "trade", cursor)
         counts["pages"] += 1
         if not _successful(page):
@@ -260,14 +264,22 @@ async def run(
     notify=None,
     keep_scanning=None,
     filters=None,
+    enabled_tiers=None,
 ):
     active = sources(folder, enabled=markets)
     reports = {}
     try:
         with SaleStore(folder / "v15-sales.sqlite3") as store:
-            if "tonnel" in active:
-                reports["tonnel"] = await collect_tonnel(active["tonnel"], store, tonnel_pages)
-            if "portals" in active:
+            if "tonnel" in active and (not keep_scanning or keep_scanning()):
+                try:
+                    reports["tonnel"] = await collect_tonnel(
+                        active["tonnel"], store, tonnel_pages, keep_scanning=keep_scanning
+                    )
+                    if not keep_scanning or keep_scanning():
+                        reports["tonnel"]["public_posts"] = await collect_announcements(folder)
+                except (OSError, ValueError, KeyError) as exc:
+                    reports["tonnel"] = {"status": "HISTORY_ONLY", "reason": type(exc).__name__}
+            if "portals" in active and (not keep_scanning or keep_scanning()):
                 try:
                     if collection is None:
                         with ListingStore(folder / "v15-listings.sqlite3") as listings:
@@ -281,6 +293,7 @@ async def run(
                                     notify=notify,
                                     keep_scanning=keep_scanning,
                                     filters=filters,
+                                    enabled_tiers=enabled_tiers,
                                 )
                             )
                             report = await scan_catalog(

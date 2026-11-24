@@ -1,10 +1,13 @@
 """Persistent two-step PAPER approval. The only execution target is SQLite."""
 
+import hashlib
+import json
 import secrets
 import sqlite3
+import time
 from dataclasses import astuple, dataclass
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, DecimalException
 from typing import Protocol
 
 from .portals_listing import portals_share_url
@@ -61,9 +64,79 @@ class MarketPurchaseAdapter(Protocol):
     async def preflight(self, intent, *, now: float) -> Preflight: ...
 
 
+@dataclass(frozen=True)
+class ExitTerms:
+    strategy: str
+    price: str
+    rate: str
+    traits_hash: str
+    bid_id: str = ""
+    bid_scope: str = ""
+    bid_traits_hash: str = ""
+
+    @staticmethod
+    def traits(quote):
+        return hashlib.sha256(quote.raw_attributes.encode()).hexdigest()
+
+    @classmethod
+    def for_bid(cls, ask, bid, rate):
+        return cls(
+            "BID",
+            str(bid.price),
+            str(rate),
+            cls.traits(ask),
+            bid.native_id,
+            bid.scope,
+            cls.traits(bid),
+        )
+
+    @classmethod
+    def for_resale(cls, ask, price, rate):
+        return cls("TRADE", str(price), str(rate), cls.traits(ask))
+
+
 class PortalsPurchase:
     def __init__(self, source):
         self.source = source
+
+    async def check_exit(self, quote, fees, terms, *, now=None):
+        from .portals_exit import entry_blocker, match_exit, resolve_seller_rate
+
+        if terms.traits_hash != terms.traits(quote):
+            return "listing_traits_changed"
+        flag = await self.source.zero_commission(quote.collection_id)
+        rate = resolve_seller_rate(fees, flag)
+        if rate is None or rate != Decimal(terms.rate):
+            return "seller_rate_changed_or_unverified"
+        price = Decimal(terms.price)
+        if terms.strategy == "BID":
+            if terms.bid_scope not in {"broad", "trait"}:
+                return "exit_scope_invalid"
+            book = await self.source.scoped_offers(quote.collection_id, terms.bid_scope, limit=50)
+            if book.status != "ok":
+                return book.reason or "bid_unavailable"
+            eligible = [
+                bid
+                for bid in book.quotes
+                if bid.native_id == terms.bid_id
+                and bid.price == price
+                and bid.scope == terms.bid_scope
+                and terms.traits(bid) == terms.bid_traits_hash
+            ]
+            outcome = match_exit(
+                quote, eligible, rate, None, now=time.time() if now is None else now
+            )
+            if not outcome.cashflow or outcome.cashflow.profit <= 0:
+                return "bid_changed_or_stale"
+        elif terms.strategy == "TRADE":
+            if reason := entry_blocker(quote, time.time() if now is None else now):
+                return reason
+            flow = cashflow(quote.price, price, Decimal(0), price * rate, Decimal(0))
+            if flow is None or flow.profit <= 0:
+                return "resale_no_longer_profitable"
+        else:
+            return "exit_strategy_invalid"
+        return ""
 
     async def preflight(self, intent, *, now):
         if intent["currency"] != "GRAM":
@@ -88,6 +161,11 @@ class PortalsPurchase:
         fees = await self.source.fees(intent["collection"])
         if fees.status != "ok" or fees.fees.seller_rate is None:
             return Preflight(reason="fee_evidence_unavailable")
+        if "exit_terms" in intent.keys():
+            terms = ExitTerms(*json.loads(intent["exit_terms"]))
+            reason = await self.check_exit(quote, fees.fees, terms)
+            if reason:
+                return Preflight(reason=reason)
         # The documented direct internal-balance purchase charges just the ask.
         # No deposit, withdrawal or offer is part of this entry route.
         required = quote.price
@@ -129,6 +207,8 @@ class PurchaseCoordinator:
                 UNIQUE(chat,dedupe));
             CREATE TABLE IF NOT EXISTS paper_listing_links(
                 intent TEXT PRIMARY KEY, url TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS paper_exit_constraints(
+                intent TEXT PRIMARY KEY, terms TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS paper_purchase_audit(
                 at REAL NOT NULL, intent TEXT NOT NULL, outcome TEXT NOT NULL);
         """)
@@ -156,7 +236,9 @@ class PurchaseCoordinator:
         with self.db:
             self.db.execute("UPDATE paper_switch SET stopped=? WHERE id=1", (stopped,))
             if stopped:
-                self.db.execute("UPDATE paper_intents SET nonce=NULL WHERE status='OPEN'")
+                self.db.execute(
+                    "UPDATE paper_intents SET nonce=NULL,status='STOPPED' WHERE status='OPEN'"
+                )
 
     @property
     def stopped(self):
@@ -176,6 +258,7 @@ class PurchaseCoordinator:
         demo=False,
         delivery_key=None,
         exact_url=None,
+        exit_terms=None,
     ):
         if exact_url is not None and (
             market != "portals" or exact_url != portals_share_url(listing)
@@ -224,6 +307,13 @@ class PurchaseCoordinator:
             )
             if exact_url is not None:
                 self.db.execute("INSERT INTO paper_listing_links VALUES(?,?)", (key, exact_url))
+            if exit_terms is not None:
+                if demo or market != "portals" or not isinstance(exit_terms, ExitTerms):
+                    raise ValueError("Invalid PAPER route binding")
+                self.db.execute(
+                    "INSERT INTO paper_exit_constraints VALUES(?,?)",
+                    (key, json.dumps(astuple(exit_terms))),
+                )
             if delivery_key is not None:
                 self.db.execute(
                     "INSERT INTO paper_card_deliveries VALUES(?,?,?)",
@@ -296,8 +386,12 @@ class PurchaseCoordinator:
         if adapter is None:
             return Preflight(reason="manual_only_no_approved_listing_or_balance")
         try:
-            result = await adapter.preflight(row, now=now)
-        except (OSError, ValueError, KeyError, TypeError, TimeoutError):
+            terms = self.db.execute(
+                "SELECT terms FROM paper_exit_constraints WHERE intent=?", (row["key"],)
+            ).fetchone()
+            intent = {**dict(row), "exit_terms": terms[0]} if terms else row
+            result = await adapter.preflight(intent, now=now)
+        except (OSError, ValueError, KeyError, TypeError, TimeoutError, DecimalException):
             return Preflight(reason="read_only_preflight_unavailable")
         if result.reason:
             return result
@@ -421,6 +515,13 @@ class PurchaseCoordinator:
             Decimal(0),
         )
         return spent + required <= Decimal(limits["daily"])
+
+    def recent(self, limit=3):
+        return self.db.execute(
+            "SELECT at,market,currency,amount,demo FROM paper_purchase_ledger "
+            "ORDER BY at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
 
     def ledger(self):
         row = self.db.execute(

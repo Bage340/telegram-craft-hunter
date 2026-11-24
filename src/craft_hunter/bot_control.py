@@ -9,6 +9,7 @@ from typing import Protocol
 
 from .dedicated_bot import BotIdentity
 from .flipping_cards import callback_data, handle_callback
+from .flipping_options import COMMANDS
 from .forum import ForumSettings, ForumTransport
 from .storage import Store
 
@@ -142,7 +143,8 @@ class ControlPanel:
                 return None
             if self.flipping is not None:
                 flip = re.fullmatch(
-                    r"control:flip:([1-9][0-9]{0,9}):(portals|tonnel|mrkt|enabled|stop|resume)",
+                    r"control:flip:([1-9][0-9]{0,9}):"
+                    r"(portals|tonnel|mrkt|enabled|stop|resume|t[123]|(?:profit|roi)=[0-9.]{1,8})",
                     data,
                 )
                 if flip:
@@ -162,12 +164,17 @@ class ControlPanel:
         if not isinstance(text, str):
             return None
         parts = text.strip().split(maxsplit=1)
-        if len(parts) != 1:
+        if not parts:
             return None
         command, _, username = parts[0].partition("@")
-        if command not in {"/start", "/settings", "/status"}:
-            return None
         if username and username.casefold() != self.identity.username.casefold():
+            return None
+        if self.flipping is not None and command.startswith("/") and command[1:] in COMMANDS:
+            if len(parts) != 2 or len(parts[1]) > 500:
+                return None
+            action = COMMANDS[command[1:]] + "=" + parts[1].strip()
+            return message, None, (self.flipping.settings()[0], action)
+        if len(parts) != 1 or command not in {"/start", "/settings", "/status"}:
             return None
         return message, None, None
 

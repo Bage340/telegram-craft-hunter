@@ -3,9 +3,18 @@
 from dataclasses import dataclass, replace
 from decimal import Decimal, DecimalException
 
-from .portals_exit import entry_blocker, match_exit
+from .market_history import SaleWindow
+from .markets import Quote
+from .portals_exit import ExitEstimate, entry_blocker, match_exit
 from .purchase import Cashflow, cashflow, money
-from .valuation import GiftTraits, MarketEvidence, TierThreshold, ValuationPolicy, score_opportunity
+from .valuation import (
+    GiftTraits,
+    MarketEvidence,
+    TierThreshold,
+    ValuationPolicy,
+    ValuationResult,
+    score_opportunity,
+)
 
 ZERO = Decimal(0)
 
@@ -29,17 +38,18 @@ class Resale:
     exit_price: Decimal | None = None
     seller_fee: Decimal | None = None
     cashflow: Cashflow | None = None
-    result: object = None
+    result: ValuationResult | None = None
     reason: str = ""
 
 
 @dataclass(frozen=True)
 class Assessment:
-    ask: object
-    windows: tuple
-    bid: object
-    bid_result: object
+    ask: Quote
+    windows: tuple[SaleWindow, ...]
+    bid: ExitEstimate
+    bid_result: ValuationResult | None
     resale: Resale
+    seller_rate: Decimal | None
 
 
 def _market(ask, gift, price, fee, *, strategy, sample, depth, confidence, demand, material):
@@ -134,4 +144,4 @@ def assess(ask, bids, rate, windows, policy, *, now):
         )
         bid_result = score_opportunity(gift, evidence, policy, now=now)
     resale = _resale(ask, gift, rate, windows, policy, now)
-    return Assessment(ask, windows, bid, bid_result, resale)
+    return Assessment(ask, windows, bid, bid_result, resale, rate)
