@@ -1,16 +1,22 @@
 """Bounded multi-listing analysis for a priced Portals page."""
 
+import json
 import time
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from dataclasses import asdict, replace
 from uuid import UUID
 
+from .flipping_sources import Page
 from .flipping_valuation import assess, best_paper_route, make_policy
+from .market_comparisons import ComparisonIndex, best_comparison, hierarchical_floor
 from .market_history import DAY
 from .markets import FeeSchedule
 from .portals_catalog import PAUSE_REASONS
 from .portals_exit import entry_blocker, resolve_seller_rate
 from .portals_history_chain import (
+    MAX_HISTORY_OFFSET,
+    OVERLAP,
+    SIZE,
     HistoryChain,
     check_history_page,
     extend_history,
@@ -34,6 +40,7 @@ class MarketScreen:
         filters=None,
         enabled_tiers=None,
         listing_store=None,
+        watchlist_enabled=False,
     ):
         self.source, self.sales = source, sales
         self.policy = policy or make_policy()
@@ -55,7 +62,12 @@ class MarketScreen:
         self.resale_evidence = Counter()
         self.history_visited = set()
         self.focused_history = {}
+        self.focused_records = []
         self.competition_available = True
+        self.watchlist_enabled = watchlist_enabled
+        self.comparison_levels = Counter()
+        self.watchlist_counts = Counter()
+        self.watchlist_recent = deque(maxlen=3)
         self.local_seconds = 0.0
 
     def _check(self, side, result):
@@ -80,18 +92,20 @@ class MarketScreen:
         if self.listing_store is None or entry_blocker(ask, ask.observed_at):
             return
         week = windows[0] if windows else None
-        if independent_matches(week) >= 3 or (filters := competition_filters(ask)) is None:
+        if independent_matches(week) >= 14 or (filters := competition_filters(ask)) is None:
             return
         priority = self.sample_type == "ask_priority"
         recent = listing_priority(ask, "new")
         floor = self.sample_type == "ask_floor"
         if not (priority or recent or floor):
             return
-        order = (priority, recent, floor, -ask.price, ask.observed_at)
         key = (ask.collection_id, tuple(sorted(ask.attributes)))
+        prior = self.focused_history.get(key)
+        progress = prior[2] if prior else self.sales.focused_progress(ask.collection_id, filters)
+        order = (priority, recent, floor, progress[2], -ask.price, ask.observed_at)
         self.focused_history[key] = max(
-            self.focused_history.get(key, (order, filters)),
-            (order, filters),
+            prior or (order, filters, progress),
+            (order, filters, progress),
             key=lambda row: row[0],
         )
 
@@ -100,15 +114,25 @@ class MarketScreen:
             return ""
         ordered = sorted(self.focused_history.items(), reverse=True, key=lambda row: row[1][0])
         now = time.time()
-        for (collection, attributes), (_, filters) in ordered[:12]:
+        for (collection, attributes), (_, filters, progress) in ordered[:12]:
             reserved = self.sales.reserve_focused_read(collection, filters, now)
             if reserved is None:
                 break
             if not reserved:
                 continue
-            book = await self.source.scoped_history(collection, filters)
+            offset, previous_tail, _ = progress
+            kwargs = {"offset": offset} if offset else {}
+            book = await self.source.scoped_history(collection, filters, **kwargs)
             pause = self._check("trade_focused", book)
-            if pause or book.status != "ok":
+            if pause or book.status not in {"ok", "empty"}:
+                self.sales.record_focused_progress(
+                    collection,
+                    filters,
+                    offset=offset,
+                    tail=previous_tail,
+                    added=0,
+                    status=book.reason or book.status,
+                )
                 return pause
             now = time.time()
             matches = tuple(
@@ -124,7 +148,23 @@ class MarketScreen:
                 and now - 30 * DAY <= quote.source_at <= now
                 and tuple(sorted(quote.attributes)) == attributes
             )
+            new_gifts = self.sales.independent_new_gifts(collection, matches, now)
+            next_offset, tail, state = self._focused_seam(book, matches, offset, previous_tail, now)
             added = self.sales.record("portals", collection, matches, cursor=None, focused=True)
+            self.sales.record_focused_progress(
+                collection, filters, offset=next_offset, tail=tail, added=new_gifts, status=state
+            )
+            self.focused_records.append(
+                {
+                    "collection": collection,
+                    "traits": filters,
+                    "offset": offset,
+                    "next_offset": next_offset,
+                    "status": state,
+                    "new_independent": new_gifts,
+                }
+            )
+            self.counts["focused_history_new_gifts"] += new_gifts
             self.counts["focused_history_new"] += added
             self.counts["focused_history_matches"] += len(matches)
             self.counts["focused_history_distinct_gifts"] += len(
@@ -133,6 +173,28 @@ class MarketScreen:
             self.counts["history_new"] += added
             break
         return ""
+
+    @staticmethod
+    def _focused_seam(book, matches, offset, tail, now):
+        terminal = book.rows < SIZE
+        if not book.rows and book.status == "empty" and not offset:
+            return 0, (), "empty"
+        if len(matches) != len(book.quotes):
+            return 0, (), "scope_unverified"
+        checked = check_history_page(Page(book, None, terminal), now)
+        if checked is None:
+            return 0, (), "page_unverified"
+        keys = checked.keys
+        if offset and not any(
+            keys[i : i + OVERLAP] == tail for i in range(len(keys) - OVERLAP + 1)
+        ):
+            return 0, (), "overlap_lost"
+        if terminal:
+            return 0, (), "terminal"
+        next_offset = offset + SIZE - OVERLAP
+        if next_offset > MAX_HISTORY_OFFSET:
+            return 0, (), "offset_limit"
+        return next_offset, keys[-OVERLAP:], "continue"
 
     async def _history(self, collection, *, deep_only=False):
         started = time.time()
@@ -232,7 +294,9 @@ class MarketScreen:
         local_start = time.perf_counter()
         now = time.time()
         past = defaultdict(list)
-        for row in self.sales.comparables(candidates[0], now=now):
+        historical_rows = self.sales.comparables(candidates[0], now=now)
+        comparison_index = ComparisonIndex(historical_rows, now=now)
+        for row in historical_rows:
             traits, number = row[2], row[4]
             key = (
                 traits.get("model"),
@@ -257,10 +321,21 @@ class MarketScreen:
                 windows_cache[key] = self.sales.windows(
                     ask, now=now, sampled=True, history=history, listings=listings
                 )
-            assessments.append(assess(ask, bids, rate, windows_cache[key], self.policy, now=now))
+            comparisons = comparison_index.profile(ask, excluding_gift=ask.native_id)
+            assessments.append(
+                assess(
+                    ask,
+                    bids,
+                    rate,
+                    windows_cache[key],
+                    self.policy,
+                    now=now,
+                    comparisons=comparisons,
+                )
+            )
         self.local_seconds += time.perf_counter() - local_start
         pause = await self._check_resale_candidate(assessments, bids, rate)
-        accepted = []
+        accepted, decisions = [], []
         for assessment in assessments:
             assessment = replace(
                 assessment,
@@ -268,10 +343,11 @@ class MarketScreen:
                 resale=replace(assessment.resale, result=self._tier(assessment.resale.result)),
             )
             self._record(assessment)
-            if self.notify:
-                priority, route = best_paper_route(assessment)
-                if route:
-                    accepted.append((priority, assessment))
+            priority, route = best_paper_route(assessment)
+            decisions.extend(self._decisions(assessment, route, now))
+            if self.notify and route:
+                accepted.append((priority, assessment))
+        self.sales.record_market_decisions(decisions)
         for _, assessment in sorted(accepted, key=lambda pair: pair[0], reverse=True):
             if self.keep_scanning and not self.keep_scanning():
                 break
@@ -305,10 +381,60 @@ class MarketScreen:
         now = time.time()
         evidence = exact_competition(ask, book, now=now)
         assessments[index] = assess(
-            ask, bids, rate, candidate.windows, self.policy, now=now, competition=evidence
+            ask,
+            bids,
+            rate,
+            candidate.windows,
+            self.policy,
+            now=now,
+            competition=evidence,
+            comparisons=candidate.comparisons,
         )
         self.counts["resale_competition_checks"] += 1
         return pause
+
+    def _decisions(self, assessment, route, now):
+        ask = assessment.ask
+        best = best_comparison(assessment.comparisons)
+        level = best.level if best else "NONE"
+        self.comparison_levels[level] += 1
+        base = {"level": level, "independent": best.gifts if best else 0}
+        decisions = []
+        for category, result in (
+            ("INSTANT BID", assessment.bid_result),
+            ("MARKET FLIP", assessment.resale.result),
+        ):
+            if not result or result.status != "ACCEPT":
+                continue
+            flow = (
+                assessment.bid.cashflow if category == "INSTANT BID" else assessment.resale.cashflow
+            )
+            payload = {
+                **base,
+                "tier": result.tier,
+                "reasons": result.reasons,
+                "net": str(flow.profit),
+                "roi": str(flow.roi),
+            }
+            decisions.append(self._decision_row(ask, category, payload))
+        floor = hierarchical_floor(assessment.comparisons)
+        if not route and floor is not None and ask.price < floor and not entry_blocker(ask, now):
+            self.watchlist_counts[level] += 1
+            if self.watchlist_enabled:
+                payload = {
+                    **base,
+                    "gift": ask.telegram_reference or ask.gift_name or "Подарок",
+                    "reason": "Цена ниже квартиля · требуется проверка",
+                    "entry": str(ask.price),
+                    "reference": str(floor),
+                }
+                self.watchlist_recent.appendleft(payload)
+                decisions.append(self._decision_row(ask, "WATCHLIST", payload))
+        return decisions
+
+    @staticmethod
+    def _decision_row(ask, category, payload):
+        return ask.market, ask.native_id, category, ask.observed_at, json.dumps(payload)
 
     def _tier(self, result):
         if result and result.status == "ACCEPT" and result.tier not in self.enabled_tiers:
@@ -366,6 +492,13 @@ class MarketScreen:
             "bid": dict(self.bid),
             "resale": dict(self.resale),
             "resale_evidence": dict(self.resale_evidence),
+            "comparison_levels": dict(self.comparison_levels),
+            "focused_reads": self.focused_records,
+            "watchlist": {
+                "candidates": sum(self.watchlist_counts.values()),
+                "by_level": dict(self.watchlist_counts),
+                "recent": list(self.watchlist_recent),
+            },
             "rejections": dict(self.rejections),
             "best": {
                 strategy: {

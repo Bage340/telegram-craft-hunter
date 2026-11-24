@@ -122,6 +122,16 @@ class SaleStore:
             CREATE TABLE IF NOT EXISTS sales_focused_reads(
                 scope TEXT PRIMARY KEY, at REAL NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS sales_focused_progress(
+                scope TEXT PRIMARY KEY, offset INTEGER NOT NULL, tail TEXT NOT NULL,
+                requests INTEGER NOT NULL, independent_new INTEGER NOT NULL,
+                status TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS market_decisions(
+                market TEXT NOT NULL, listing TEXT NOT NULL, category TEXT NOT NULL,
+                observed REAL NOT NULL, basis TEXT NOT NULL,
+                PRIMARY KEY(market,listing,category,observed)
+            );
             CREATE TABLE IF NOT EXISTS sales_verified_coverage(
                 market TEXT NOT NULL, scope TEXT NOT NULL, oldest REAL NOT NULL,
                 newest REAL NOT NULL, PRIMARY KEY(market,scope));
@@ -172,8 +182,41 @@ class SaleStore:
                ORDER BY b.last_at NULLS FIRST,p.collection"""
         ).fetchall()
 
+    @staticmethod
+    def _focused_scope(collection, traits):
+        return json.dumps((collection, traits), sort_keys=True)
+
+    def focused_progress(self, collection, traits):
+        row = self.db.execute(
+            "SELECT offset,tail,requests,independent_new FROM sales_focused_progress WHERE scope=?",
+            (self._focused_scope(collection, traits),),
+        ).fetchone()
+        return (row[0], tuple(json.loads(row[1])), row[3] / row[2]) if row else (0, (), 1.0)
+
+    def record_focused_progress(self, collection, traits, *, offset, tail, added, status):
+        with self.db:
+            self.db.execute(
+                """INSERT INTO sales_focused_progress VALUES(?,?,?,1,?,?)
+                   ON CONFLICT(scope) DO UPDATE SET offset=excluded.offset,tail=excluded.tail,
+                     status=excluded.status, requests=requests+1,
+                     independent_new=independent_new+excluded.independent_new""",
+                (self._focused_scope(collection, traits), offset, json.dumps(tail), added, status),
+            )
+
+    def independent_new_gifts(self, collection, quotes, now):
+        known = {
+            row[0]
+            for row in self.db.execute(
+                """SELECT DISTINCT gift FROM completed_sales
+                   WHERE market='portals' AND collection=? AND currency='GRAM'
+                   AND unit_verified=1 AND source_at BETWEEN ? AND ?""",
+                (collection, now - 30 * DAY, now),
+            )
+        }
+        return len({quote.native_id for quote in quotes} - known)
+
     def reserve_focused_read(self, collection, traits, now):
-        scope = json.dumps((collection, traits), sort_keys=True)
+        scope = self._focused_scope(collection, traits)
         with self.db:
             self.db.execute("DELETE FROM sales_focused_reads WHERE at<=?", (now - DAY,))
             recent = self.db.execute("SELECT max(at) FROM sales_focused_reads").fetchone()[0]
@@ -327,6 +370,13 @@ class SaleStore:
             self.db.execute(
                 "DELETE FROM sales_replay_generation WHERE market=? AND scope=?", (market, scope)
             )
+
+    def record_market_decisions(self, rows):
+        if rows:
+            with self.db:
+                self.db.executemany(
+                    "INSERT OR IGNORE INTO market_decisions VALUES(?,?,?,?,?)", rows
+                )
 
     def verified_sample(self, market, *, now):
         total, collections, distinct = self.db.execute(

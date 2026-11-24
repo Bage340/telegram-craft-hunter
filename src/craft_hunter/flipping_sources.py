@@ -23,6 +23,7 @@ from .market_credentials import load_key
 from .markets import HttpResponse, MarketSnapshot, PortalsAdapter, retry_time
 from .portals_catalog import Collection
 from .portals_history_chain import MAX_HISTORY_OFFSET
+from .portals_price_updates import PAGE_SIZE, PriceUpdatePage, decode_price_updates
 from .tonnel_market import EVENTS_URL, TonnelEventAdapter
 
 DEFAULT_COLLECTION = "6d216503-7294-4204-aece-ac11534640a4"
@@ -202,10 +203,32 @@ class PortalsSource:
         )
         return Page(result, follow, terminal)
 
+    def price_update_page(self, offset=0):
+        if type(offset) is not int or not 0 <= offset <= MAX_HISTORY_OFFSET:
+            raise ValueError("Invalid Portals price event offset")
+        params = {
+            "action_types": "price_update",
+            "sort_by": "created_at desc",
+            "limit": str(PAGE_SIZE),
+            "offset": str(offset),
+        }
+        try:
+            result = self.adapter.read("/market/actions/", params)
+        except (OSError, TimeoutError):
+            return PriceUpdatePage("unavailable", reason="network_error")
+        if result.status == 200:
+            return decode_price_updates(result.payload, now=time.time())
+        reasons = {401: "auth_rejected", 403: "access_blocked", 429: "rate_limited"}
+        return PriceUpdatePage(
+            "unavailable",
+            reason=reasons.get(result.status, f"http_{result.status}"),
+            retry_at=retry_time(result.headers, time.time()) if result.status == 429 else 0,
+        )
+
     def floor_page(self, collection):
         return self.page(collection, "ask")
 
-    def scoped_history(self, collection, traits):
+    def scoped_history(self, collection, traits, *, offset=0):
         return self.adapter.fetch(
             collection,
             "trade",
@@ -213,6 +236,7 @@ class PortalsSource:
             period="one_month",
             chronological=True,
             trade_traits=traits,
+            offset=offset,
         )
 
     def scoped_asks(self, collection, traits):
@@ -383,11 +407,14 @@ class AsyncSource:
     async def history_page(self, collection, cursor):
         return await self._run("history_page", collection, cursor)
 
+    async def price_update_page(self, offset=0):
+        return await self._run("price_update_page", offset)
+
     async def floor_page(self, collection):
         return await self._run("floor_page", collection)
 
-    async def scoped_history(self, collection, traits):
-        return await self._run("scoped_history", collection, traits)
+    async def scoped_history(self, collection, traits, *, offset=0):
+        return await self._run("scoped_history", collection, traits, offset=offset)
 
     async def scoped_asks(self, collection, traits):
         return await self._run("scoped_asks", collection, traits)

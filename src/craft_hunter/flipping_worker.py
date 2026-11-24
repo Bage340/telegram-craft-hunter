@@ -18,6 +18,57 @@ from .vault import restrict_directory
 MARKETS = (PORTALS, TONNEL, MRKT)
 
 
+def _portals_summary(last):
+    lines = [
+        f"Коллекции {last['checked_collections']}/{last['available_collections']}"
+        f" · лоты {last['tracked_listings']}"
+        f" · свежие при скане {last['fresh_listings']}"
+    ]
+    if corpus := last.get("sales_corpus"):
+        periods = ("7", "14", "30")
+        if observed := corpus.get("observed_windows"):
+            sizes = "/".join(str(observed[days]["sales"]) for days in periods)
+            lines.append(f"Продажи 7/14/30 дн. {sizes}")
+        coverage = "/".join(str(corpus["covered_collections"][days]) for days in periods)
+        lines.append(f"Продажи за 30 дн. {corpus['verified_sales_30d']} · полный охват {coverage}")
+    valuation = last.get("valuation", {})
+    lines.append(f"Оценено {valuation.get('assessed', 0)} · допуск к PAPER")
+    for key, label in (("bid", "INSTANT BID · Заявки"), ("resale", "MARKET FLIP · Перепродажа")):
+        strategy = valuation.get(key, {})
+        lines.append(
+            f"{label} {strategy.get('paper_candidates', 0)}"
+            f" · положительных оценок {strategy.get('positive', 0)}"
+        )
+    if levels := valuation.get("comparison_levels"):
+        lines.append(
+            "Качество сравнения "
+            + " · ".join(f"{level} {levels.get(level, 0)}" for level in "ABCD")
+        )
+    if "priority_checked" in last:
+        lines.append(
+            f"Снижения {last['price_drops']} · приоритет {last['priority_checked']} проверено / "
+            f"{last['priority_pending']} в очереди"
+        )
+    rejects = sorted(valuation.get("rejections", {}).items(), key=lambda row: -row[1])[:3]
+    if rejects:
+        lines.append("Отсев: " + " · ".join(f"{reason} {n}" for reason, n in rejects))
+    return lines
+
+
+def _watchlist_summary(enabled, watchlist):
+    if not enabled:
+        return ["WATCHLIST · выключен"]
+    lines = [f"WATCHLIST · наблюдение · {watchlist.get('candidates', 0)}"]
+    by_level = watchlist.get("by_level", {})
+    if by_level:
+        lines.append(" · ".join(f"{level} {by_level.get(level, 0)}" for level in "ABCD"))
+    for item in watchlist.get("recent", ())[:3]:
+        gift = " ".join(str(item["gift"]).split())[:46]
+        reason = " ".join(str(item["reason"]).split())[:52]
+        lines.append(f"• {gift} · {item['level']} · {reason}")
+    return lines
+
+
 class FlippingWorker:
     def __init__(self, store, folder, purchase):
         self.store, self.folder, self.purchase = store, folder, purchase
@@ -90,6 +141,12 @@ class FlippingWorker:
             for key, name in (("collections", "Коллекции"), ("rarity", "Признаки"))
         )
         lines.append(filters)
+        latest_success = self.store.get_state("flipping_last_success", 0)
+        if latest_success:
+            stamp = datetime.fromtimestamp(latest_success, UTC).strftime("%d.%m %H:%M UTC")
+            lines.append(f"Последний успешный цикл {stamp}")
+        valuation = report.get("markets", {}).get("portals", {}).get("valuation", {})
+        lines.extend(_watchlist_summary(settings["watchlist"], valuation.get("watchlist", {})))
         lines.append("Фильтры: /flip_collections и /flip_rarity · через |, сброс *")
         for at, market, currency, amount, demo in self.purchase.recent():
             stamp = datetime.fromtimestamp(at, UTC).strftime("%d.%m %H:%M UTC")
@@ -111,40 +168,7 @@ class FlippingWorker:
                 + (f" · {int(time.time() - age)} с назад" if last and age else "")
             )
             if market == "portals" and "available_collections" in last:
-                lines.append(
-                    f"Коллекции {last['checked_collections']}/{last['available_collections']}"
-                    f" · лоты {last['tracked_listings']}"
-                    f" · свежие при скане {last['fresh_listings']}"
-                )
-                if corpus := last.get("sales_corpus"):
-                    covered = corpus["covered_collections"]
-                    if observed := corpus.get("observed_windows"):
-                        sizes = "/".join(str(observed[str(d)]["sales"]) for d in (7, 14, 30))
-                        lines.append(f"Подтверждённые продажи 7/14/30 дн. {sizes}")
-                    lines.append(
-                        f"Продажи за 30 дн. {corpus['verified_sales_30d']}"
-                        f" · полный охват 7/14/30: {covered['7']}/{covered['14']}/{covered['30']}"
-                    )
-                valuation = last.get("valuation", {})
-                routes = ("bid", "resale")
-                lines.append(f"Оценено {valuation.get('assessed', 0)} · допуск к PAPER")
-                for key, label in zip(routes, ("Заявки", "Перепродажа"), strict=True):
-                    strategy = valuation.get(key, {})
-                    lines.append(
-                        f"{label} {strategy.get('paper_candidates', 0)}"
-                        f" · положительных оценок {strategy.get('positive', 0)}"
-                    )
-                if "priority_checked" in last:
-                    lines.append(
-                        f"Снижения {last['price_drops']} · приоритет "
-                        f"{last['priority_checked']} проверено / "
-                        f"{last['priority_pending']} в очереди"
-                    )
-                rejects = sorted(valuation.get("rejections", {}).items(), key=lambda row: -row[1])[
-                    :3
-                ]
-                if rejects:
-                    lines.append("Отсев: " + " · ".join(f"{reason} {n}" for reason, n in rejects))
+                lines.extend(_portals_summary(last))
             if posts := last.get("public_posts"):
                 count = posts.get("sample", 0)
                 if posts["status"] in {"ANNOUNCEMENTS_ONLY", "REPORTED_SALES_ONLY"}:
@@ -165,6 +189,12 @@ class FlippingWorker:
         action = "resume" if self.purchase.stopped else "stop"
         rows = [
             market_buttons,
+            [
+                {
+                    "text": f"WATCHLIST {'✓' if settings['watchlist'] else '○'}",
+                    "callback_data": f"control:flip:{version}:watchlist",
+                }
+            ],
             [
                 {
                     "text": f"{tier} {'✓' if tier in settings['tiers'] else '○'}",
@@ -225,14 +255,25 @@ class FlippingWorker:
                     keep_scanning=keep_scanning,
                     filters=lambda quote: matches(options, quote),
                     enabled_tiers=options["tiers"],
+                    watchlist_enabled=options["watchlist"],
                 )
         except InstanceBusy:
             self._health("SCANNER_BUSY")
         except (OSError, ValueError, sqlite3.OperationalError) as exc:
             self._health("SCAN_FAILED", reason=type(exc).__name__)
         else:
-            self.store.set_state("flipping_last_scan", {"at": time.time(), "markets": result})
-            self._health("PAPER_ACTIVE")
+            checked_at = time.time()
+            self.store.set_state("flipping_last_scan", {"at": checked_at, "markets": result})
+            if not keep_scanning():
+                self._health("PAUSED")
+            elif any(
+                row.get("status") == "READ_ONLY" and not row.get("reason")
+                for row in result.values()
+            ):
+                self.store.set_state("flipping_last_success", checked_at)
+                self._health("PAPER_ACTIVE")
+            else:
+                self._health("PAPER_WAITING_DATA")
         finally:
             cancellation.set()
 

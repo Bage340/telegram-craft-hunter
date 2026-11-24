@@ -13,6 +13,7 @@
 назначением. «Купить» открывает привязанный к сообщению PAPER preview,
 а отдельное подтверждение записывает симуляцию.
 
+[Этап 4 · A–D, WATCHLIST и события цены](FLIPPING_STAGE4.md) ·
 [Приёмка Flipping MVP](FLIPPING_MVP_PROGRESS.md) ·
 [Возможности](MARKET_CAPABILITIES.md) · [Схема PAPER](PURCHASE_DESIGN.md) ·
 [Приёмка](FLIPPING_THREE_MARKETS_REPORT_2026-11-23.md)

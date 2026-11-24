@@ -427,3 +427,34 @@ def test_focused_history_adds_matching_sales_without_changing_replay_cursor(tmp_
         .status
         == "empty"
     )
+
+
+def test_focused_history_continuation_needs_a_four_event_overlap():
+    def quotes(start, stop):
+        return tuple(
+            Quote(
+                "portals",
+                COL,
+                "trade",
+                Decimal(7),
+                "GRAM",
+                NOW,
+                source_at=NOW - 30 * n,
+                native_id=str(UUID(int=n + 1)),
+                status="completed",
+                event_id=f"event-{n}",
+                unit_price_verified=True,
+            )
+            for n in range(start, stop)
+        )
+
+    start = quotes(0, 20)
+    page = MarketSnapshot("portals", "ok", start, rows=20)
+    offset, tail, status = MarketScreen._focused_seam(page, start, 0, (), NOW)
+    assert offset == 16 and status == "continue"
+    follow = quotes(16, 28)
+    page = MarketSnapshot("portals", "ok", follow, rows=12)
+    assert MarketScreen._focused_seam(page, follow, offset, tail, NOW) == (0, (), "terminal")
+    gap = quotes(20, 32)
+    page = MarketSnapshot("portals", "ok", gap, rows=12)
+    assert MarketScreen._focused_seam(page, gap, offset, tail, NOW) == (0, (), "overlap_lost")

@@ -78,7 +78,11 @@ def exact_link(quote):
 
 
 def _line(value, limit=80):
-    return " ".join(str(value).split())[:limit]
+    return (
+        " ".join(str(value).split())
+        .encode("utf-16-le")[: 2 * limit]
+        .decode("utf-16-le", errors="ignore")
+    )
 
 
 def _amount(value):
@@ -87,14 +91,22 @@ def _amount(value):
     return str(value) if len(str(value)) <= 20 else f"{value:.6g}"
 
 
+def _compact_amount(value):
+    return _amount(value) if value is None or len(str(value)) <= 11 else f"{value:.6g}"
+
+
+def _percent(value):
+    return f"{value:.2f}" if abs(value) < Decimal("1e8") else f"{value:.6g}"
+
+
 def _trait_labels(quote):
     traits = dict(quote.attributes)
     rarity = {
-        key: f" ({_amount((amount / 10).normalize())}%)"
+        key: f" ({_compact_amount((amount / 10).normalize())}%)"
         for key, amount in trait_rarities(quote).items()
     }
     return " / ".join(
-        _line(traits[key], 30) + rarity.get(key, "") if key in traits else "н/д"
+        _line(traits[key], 24) + rarity.get(key, "") if key in traits else "н/д"
         for key in ("model", "backdrop", "symbol")
     )
 
@@ -109,6 +121,41 @@ def _duration(seconds):
     return f"{seconds / 86400:.1f} дн"
 
 
+def _sales_lines(windows, comparisons):
+    lookup = {window.days: window for window in windows}
+    exact = {row.days: row for row in comparisons if row.level == "A"}
+    lines = ["Продажи A · точные аналоги"] if comparisons else []
+    for days in (7, 14, 30):
+        window = lookup.get(days)
+        partial = " (част.)" if window and window.coverage == "PARTIAL" else ""
+        if comparisons:
+            row = exact.get(days)
+            if row is None or not row.sales:
+                lines.append(f"{days}д · нет данных")
+                continue
+            lines.append(
+                f"{days}д · {row.sales} продаж / {row.gifts} нез.{partial}"
+                f" · ср. {_compact_amount(row.mean)} · мед. {_compact_amount(row.median)}"
+                f" · конс. {_compact_amount(row.conservative)}"
+            )
+        elif window is None or window.count is None:
+            coverage = "частичная выборка" if partial else "нет данных"
+            lines.append(f"{days}д: {coverage}")
+        else:
+            lines.append(
+                f"{days}д{partial}: {window.count} · ср. {_compact_amount(window.mean)}"
+                f" · мед. {_compact_amount(window.median)}"
+                f" · конс. {_compact_amount(window.conservative_exit)}"
+            )
+    month = lookup.get(30)
+    if month and month.exact_number_sales and not comparisons:
+        lines.append(
+            f"Этот номер: {month.exact_number_sales} · "
+            f"мед. {_compact_amount(month.exact_number_median)}"
+        )
+    return lines
+
+
 def card(
     quote,
     windows,
@@ -119,6 +166,7 @@ def card(
     now=None,
     listing_review=False,
     valuation=None,
+    comparisons=(),
 ):
     exact = exact_link(quote) if listing_review or not demo else None
     # Plain text avoids entity injections from remote trait names.
@@ -133,46 +181,28 @@ def card(
     trait_values = _trait_labels(quote)
     lines = [
         headline,
-        f"{_line(display, 60)}{suffix} · {MARKET_NAMES[quote.market]}",
+        f"{_line(display, 48)}{suffix} · {MARKET_NAMES[quote.market]}",
         f"Модель / фон / символ: {trait_values}",
         f"Вход{' (пример)' if demo and not listing_review else ''}: "
         f"{_amount(quote.price)} {quote.currency}",
     ]
-    lookup = {window.days: window for window in windows}
-    for days in (7, 14, 30):
-        window = lookup.get(days)
-        if window is None or window.count is None:
-            coverage = (
-                "частичная выборка" if window and window.coverage == "PARTIAL" else "нет данных"
-            )
-            lines.append(f"{days}д: {coverage}")
-        else:
-            sample = " (част.)" if window.coverage == "PARTIAL" else ""
-            lines.append(
-                f"{days}д{sample}: {window.count} · ср. {_amount(window.mean)}"
-                f" · мед. {_amount(window.median)} · конс. {_amount(window.conservative_exit)}"
-            )
-    month = lookup.get(30)
-    if month and month.exact_number_sales:
-        lines.append(
-            f"Этот номер: {month.exact_number_sales} · мед. {_amount(month.exact_number_median)}"
-        )
+    lines.extend(_sales_lines(windows, comparisons))
     if economics is None:
         lines += ["Выход, комиссии, прибыль, ROI и окуп: н/д"]
     else:
         lines += [
-            f"Вход с расходами {_amount(economics.buy_all_in)} · "
-            f"выход нетто {_amount(economics.sell_net)}",
-            f"Прибыль {_amount(economics.profit)} {quote.currency} · ROI {economics.roi:.2f}% "
-            f"· окуп {economics.payback:.2f}%",
+            f"С расходами {_amount(economics.buy_all_in)} · "
+            f"выход нетто {_compact_amount(economics.sell_net)}",
+            f"Прибыль {_compact_amount(economics.profit)} {quote.currency} · "
+            f"ROI {_percent(economics.roi)}% · окуп {_percent(economics.payback)}%",
         ]
     if valuation is not None:
         bid = valuation.terms.strategy == "BID"
-        strategy = "выход по заявке, исполнение условно" if bid else "прогноз перепродажи"
+        strategy = "INSTANT BID · условный выход" if bid else "MARKET FLIP · прогноз"
         lines += [
             f"{valuation.tier} · {strategy}",
             f"Выход {_amount(Decimal(valuation.terms.price))} {quote.currency} · "
-            f"сбор продавца {_amount(valuation.seller_fee)} · прочие 0",
+            f"комиссия продавца {_compact_amount(valuation.seller_fee)} · прочие 0",
         ]
         if valuation.confidence:
             lines.append("Доказательства: " + valuation.confidence)
@@ -180,7 +210,7 @@ def card(
             lines.append(f"Слотов при оценке: {valuation.bid_slots}")
         elif (forecast := valuation.forecast) is not None:
             lines.append(
-                f"Резерв {_amount(forecast.risk_reserve)} · "
+                f"Резерв {_compact_amount(forecast.risk_reserve)} · "
                 f"аналогов {forecast.sample} · конкурентов {valuation.competition_count}"
             )
             if forecast.median_seconds is not None:
@@ -192,12 +222,12 @@ def card(
         checked = datetime.fromtimestamp(stamp, UTC).strftime("%H:%M:%S UTC")
         lines.append(f"Последняя проверка: {checked}")
         if valuation.rarity:
-            lines.append("Признаки: " + " / ".join(valuation.rarity))
+            lines.append("Признаки: " + " / ".join(valuation.rarity)[:42])
     if listing_review or not demo:
         lines.append(f"Котировка: {max(0, int(stamp - quote.observed_at))} с назад")
     if not exact:
         lines.append("Точная ссылка на лот не подтверждена.")
-    lines.append("PAPER · подтверждение записывает только симуляцию.")
+    lines.append("PAPER · только симуляция.")
     caption = "\n".join(lines)
     if len(caption.encode("utf-16-le")) > 2048:
         raise ValueError("Caption exceeds Bot API limit")
@@ -244,6 +274,7 @@ async def deliver(
     valuation=None,
     verify=None,
     dispatch_guard=None,
+    comparisons=(),
 ):
     if listing_review and (placeholder or quote.market != "portals" or exact_link(quote) is None):
         raise ValueError("Verified Portals listing review required")
@@ -310,6 +341,7 @@ async def deliver(
         economics=economics,
         listing_review=listing_review,
         valuation=valuation,
+        comparisons=comparisons,
     )
     if placeholder:
         caption += "\nФОТО НЕ ПОЛУЧЕНО · нейтральная заглушка."

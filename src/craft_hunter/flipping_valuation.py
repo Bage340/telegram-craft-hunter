@@ -3,6 +3,7 @@
 from dataclasses import dataclass, replace
 from decimal import Decimal
 
+from .market_comparisons import ComparisonWindow
 from .market_history import SaleWindow
 from .markets import Quote
 from .portals_exit import ExitEstimate, entry_blocker, match_exit
@@ -55,6 +56,7 @@ class Assessment:
     bid_result: ValuationResult | None
     resale: Resale
     seller_rate: Decimal | None
+    comparisons: tuple[ComparisonWindow, ...] = ()
 
 
 def _market(
@@ -176,7 +178,7 @@ def best_paper_route(assessment):
     return max(scored, default=((0, False, ZERO, ZERO), None))
 
 
-def assess(ask, bids, rate, windows, policy, *, now, competition=None):
+def assess(ask, bids, rate, windows, policy, *, now, competition=None, comparisons=()):
     traits = dict(ask.attributes)
     gift = GiftTraits(
         ask.collection_id,
@@ -208,4 +210,4 @@ def assess(ask, bids, rate, windows, policy, *, now, competition=None):
         )
         bid_result = score_opportunity(gift, evidence, policy, now=now)
     resale = _resale(ask, gift, rate, windows, policy, now, competition)
-    return Assessment(ask, windows, bid, bid_result, resale, rate)
+    return Assessment(ask, windows, bid, bid_result, resale, rate, comparisons)
