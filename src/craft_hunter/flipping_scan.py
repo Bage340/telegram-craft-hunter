@@ -7,11 +7,12 @@ import time
 from collections import Counter
 from datetime import UTC, datetime
 
-from .flipping_sources import DEFAULT_COLLECTION, sources
+from .flipping_sources import sources
 from .instance import InstanceLock
 from .market_binding import scope_matches
 from .market_history import SaleStore
 from .paths import project_root
+from .portals_catalog import ListingStore, scan_catalog
 from .portals_exit import exit_summary, match_exit, resolve_seller_rate
 from .vault import restrict_directory
 
@@ -254,13 +255,19 @@ async def run(folder, *, markets, collection, tonnel_pages, portals_pages, accep
                 reports["tonnel"] = await collect_tonnel(active["tonnel"], store, tonnel_pages)
             if "portals" in active:
                 try:
-                    reports["portals"], _ = await collect_portals(
-                        active["portals"],
-                        store,
-                        collection,
-                        portals_pages,
-                        acceptance=acceptance,
-                    )
+                    if collection is None:
+                        with ListingStore(folder / "v15-listings.sqlite3") as listings:
+                            reports["portals"] = await scan_catalog(
+                                active["portals"], listings, page_budget=portals_pages
+                            )
+                    else:
+                        reports["portals"], _ = await collect_portals(
+                            active["portals"],
+                            store,
+                            collection,
+                            portals_pages,
+                            acceptance=acceptance,
+                        )
                 except (OSError, KeyError, ValueError) as exc:
                     reports["portals"] = {"status": "unavailable", "reason": type(exc).__name__}
             if "mrkt" in active:
@@ -274,9 +281,9 @@ async def run(folder, *, markets, collection, tonnel_pages, portals_pages, accep
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--market", action="append", choices=("portals", "tonnel", "mrkt"))
-    parser.add_argument("--collection", default=DEFAULT_COLLECTION)
+    parser.add_argument("--collection", help="Run the focused Portals acceptance probe")
     parser.add_argument("--tonnel-pages", type=int, choices=range(1, 21), default=20)
-    parser.add_argument("--portals-pages", type=int, choices=range(1, 6), default=2)
+    parser.add_argument("--portals-pages", type=int, choices=range(1, 21), default=4)
     args = parser.parse_args()
     folder = project_root() / "data" / "secure-market"
     restrict_directory(folder)

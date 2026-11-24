@@ -5,7 +5,7 @@ import json
 import time
 
 from .flipping_scan import run
-from .flipping_sources import DEFAULT_COLLECTION, MRKT, PORTALS, TONNEL
+from .flipping_sources import MRKT, PORTALS, TONNEL
 from .instance import InstanceBusy, InstanceLock
 from .vault import restrict_directory
 
@@ -84,6 +84,11 @@ class FlippingWorker:
                 f"{market.upper()}: {caps.status if enabled else 'OFF'} · {reason}"
                 + (f" · {int(time.time() - age)} с назад" if last and age else "")
             )
+            if market == "portals" and "available_collections" in last:
+                lines.append(
+                    f"Коллекции {last['checked_collections']}/{last['available_collections']}"
+                    f" · лоты {last['tracked_listings']} · свежие {last['fresh_listings']}"
+                )
             if market == "tonnel" and last.get("coverage"):
                 lines.append("Tonnel replay: " + " … ".join(last["coverage"]))
             market_buttons.append(
@@ -115,9 +120,9 @@ class FlippingWorker:
                 result = await run(
                     self.folder,
                     markets=enabled,
-                    collection=DEFAULT_COLLECTION,
+                    collection=None,
                     tonnel_pages=2,
-                    portals_pages=1,
+                    portals_pages=4,
                 )
         except InstanceBusy:
             self._health("SCANNER_BUSY")

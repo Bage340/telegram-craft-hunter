@@ -237,7 +237,8 @@ class ControlPanel:
             "chat_id": message["chat"]["id"],
             "text": (
                 "⚙️ Craft Hunter\n"
-                f"Интервал полного цикла: {settings.poll_interval_seconds:g} с (минимум 30).\n"
+                "Интервал сканирования: "
+                f"{settings.poll_interval_seconds:g} с (минимум 30).\n"
                 f"Настройки v{settings.version}. Изменения доступны только владельцу.\n"
                 + status_text
             ),

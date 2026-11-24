@@ -190,6 +190,7 @@ class PortalsAdapter:
         bid_scope: str | None = None,
         book_limit: int = 20,
         ask_traits: Mapping[str, str] | None = None,
+        newest: bool = False,
     ) -> MarketSnapshot:
         if bid_scope not in (None, "broad", "trait") or (bid_scope and side != "bid"):
             raise ValueError("Invalid book scope")
@@ -205,7 +206,10 @@ class PortalsAdapter:
         if self.requires_key and not self._key:
             return MarketSnapshot(self.market, "unavailable", reason="auth_required")
         UUID(collection_id)
-        if type(offset) is not int or not 0 <= offset <= 700:
+        if newest and (side != "ask" or listing_id is not None):
+            raise ValueError("Newest ordering requires an ask page")
+        max_offset = 100_000 if newest else 700
+        if type(offset) is not int or not 0 <= offset <= max_offset:
             raise ValueError("Invalid page offset")
         if period not in (None, "seven_days", "fourteen_days", "one_month"):
             raise ValueError("Invalid sales period")
@@ -223,7 +227,8 @@ class PortalsAdapter:
         }
         params = {"collection_id": collection_id, "limit": "20"}
         if side == "ask":
-            params.update(status="listed", sort_by="price asc", offset=str(offset))
+            ordering = "listed_at desc" if newest else "price asc"
+            params.update(status="listed", sort_by=ordering, offset=str(offset))
             if listing_id is not None:
                 params.update(ids=listing_id, limit="1")
             if ask_traits:
