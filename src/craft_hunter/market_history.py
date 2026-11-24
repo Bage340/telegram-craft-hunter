@@ -119,6 +119,9 @@ class SaleStore:
             CREATE TABLE IF NOT EXISTS sales_coverage(
                 market TEXT NOT NULL, scope TEXT NOT NULL, oldest REAL NOT NULL,
                 newest REAL NOT NULL, PRIMARY KEY(market,scope));
+            CREATE TABLE IF NOT EXISTS sales_verified_coverage(
+                market TEXT NOT NULL, scope TEXT NOT NULL, oldest REAL NOT NULL,
+                newest REAL NOT NULL, PRIMARY KEY(market,scope));
         """)
         if "gift_number" not in {
             col[1] for col in self.db.execute("PRAGMA table_info(completed_sales)")
@@ -260,6 +263,17 @@ class SaleStore:
                 (market, scope, oldest, newest),
             )
 
+    def cover_history_chain(self, market, scope, oldest, newest):
+        if not (math.isfinite(oldest) and math.isfinite(newest) and oldest <= newest):
+            raise ValueError("Invalid coverage interval")
+        with self.db:
+            self.db.execute(
+                """INSERT INTO sales_verified_coverage VALUES(?,?,?,?)
+                   ON CONFLICT(market,scope) DO UPDATE SET oldest=excluded.oldest,
+                       newest=excluded.newest WHERE excluded.newest>=newest""",
+                (market, scope, oldest, newest),
+            )
+
     def gap(self, market, scope):
         with self.db:
             self.db.execute(
@@ -278,9 +292,19 @@ class SaleStore:
             "WHERE market=? AND unit_verified=1 AND source_at BETWEEN ? AND ?",
             (market, now - 30 * DAY, now),
         ).fetchone()
+        observed = {
+            str(days): self.db.execute(
+                "SELECT count(*),count(DISTINCT gift),count(DISTINCT collection) "
+                "FROM completed_sales WHERE market=? AND unit_verified=1 "
+                "AND source_at BETWEEN ? AND ?",
+                (market, now - days * DAY, now),
+            ).fetchone()
+            for days in (7, 14)
+        }
+        observed["30"] = (total, distinct, collections)
         windows = {
             str(days): self.db.execute(
-                "SELECT count(*) FROM sales_coverage WHERE market=? "
+                "SELECT count(*) FROM sales_verified_coverage WHERE market=? "
                 "AND oldest<=? AND newest BETWEEN ? AND ?",
                 (market, now - days * DAY, now - 300, now),
             ).fetchone()[0]
@@ -291,13 +315,19 @@ class SaleStore:
             "distinct_gifts_sold_30d": distinct,
             "collections_with_sales": collections,
             "covered_collections": windows,
+            "observed_windows": {
+                days: {"sales": counts[0], "gifts": counts[1], "collections": counts[2]}
+                for days, counts in observed.items()
+            },
         }
 
-    def coverage(self, market, scope):
-        return self.db.execute(
-            "SELECT oldest,newest FROM sales_coverage WHERE market=? AND scope=?",
-            (market, scope),
-        ).fetchone()
+    def coverage(self, market, scope, *, verified=False):
+        query = (
+            "SELECT oldest,newest FROM sales_verified_coverage WHERE market=? AND scope=?"
+            if verified
+            else "SELECT oldest,newest FROM sales_coverage WHERE market=? AND scope=?"
+        )
+        return self.db.execute(query, (market, scope)).fetchone()
 
     def windows(
         self,
@@ -326,8 +356,9 @@ class SaleStore:
         )
 
     def _windows(self, quote, now, max_lag, sampled, history, listings):
-        coverage = self.coverage(quote.market, quote.collection_id)
-        if coverage is None:
+        anchored = sampled and quote.market == "portals"
+        coverage = self.coverage(quote.market, quote.collection_id, verified=anchored)
+        if coverage is None and not anchored:
             coverage = self.coverage(quote.market, "*")
         wanted = dict(quote.attributes)
         comparisons = []

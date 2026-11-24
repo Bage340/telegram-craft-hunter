@@ -236,3 +236,101 @@ def test_watch_prioritizes_selected_collections_but_records_all(tmp_path):
             assert screen.checks == [(A, 1)]
 
     asyncio.run(exercise())
+
+
+def test_priority_price_drop_survives_restart_and_leaves_rotation_capacity(tmp_path):
+    listing = str(UUID(int=42))
+    quote = replace(
+        ask(B, listing, price="9", observed=1000),
+        self_owned=False,
+        unlocked=True,
+        single_gift=True,
+        fiat_in_progress=False,
+    )
+    dropped = replace(quote, price=Decimal("8"), observed_at=1010)
+
+    class Fetch(Source):
+        async def detail(self, collection, native):
+            self.calls.append(("detail", collection, native))
+            fresh = replace(dropped, observed_at=1030)
+            return response(fresh).snapshot
+
+    class Screen:
+        seen = set()
+        filters = None
+        checked = []
+
+        async def page(self, collection, quotes, commission, *, sample):
+            if sample == "ask_priority":
+                self.checked.extend(quotes)
+            return ""
+
+        async def backfill(self, store):
+            return ""
+
+    async def exercise():
+        path = tmp_path / "priority.sqlite3"
+        source = Fetch()
+        with ListingStore(path) as store:
+            store.refresh((collection(A, 5), collection(B, 10)), 1000)
+            store.record(B, None, response(quote), 1000)
+            report = store.record_floor(B, response(dropped), 1010)
+            assert report["price_drop"] == 1
+        screen = Screen()
+        with ListingStore(path) as store:
+            report = await scan_catalog(
+                source, store, page_budget=2, clock=lambda: 1030, screen=screen, priority_watch=True
+            )
+            assert source.calls == [("detail", B, listing), (A, None)]
+            assert screen.checked == [replace(dropped, observed_at=1030)]
+            assert report["priority_checked"] == 1 and report["priority_pending"] == 0
+            await scan_catalog(
+                source, store, page_budget=2, clock=lambda: 1060, screen=screen, priority_watch=True
+            )
+            assert source.calls.count(("detail", B, listing)) == 1
+
+    asyncio.run(exercise())
+
+
+def test_priority_detail_does_not_clear_queue_when_screening_is_rate_limited(tmp_path):
+    listing = str(UUID(int=42))
+    quote = replace(
+        ask(B, listing, price="8", observed=1000),
+        self_owned=False,
+        unlocked=True,
+        single_gift=True,
+        fiat_in_progress=False,
+        market_floor=Decimal("8"),
+        source_at=950,
+    )
+
+    class Fetch(Source):
+        async def detail(self, collection, native):
+            return response(replace(quote, observed_at=1030)).snapshot
+
+    class Screen:
+        seen = set()
+        filters = None
+
+        async def page(self, collection, quotes, commission, *, sample):
+            assert sample == "ask_priority"
+            return "rate_limited"
+
+    async def exercise():
+        with ListingStore(tmp_path / "priority.sqlite3") as store:
+            store.refresh((collection(A, 5), collection(B, 10)), 1000)
+            store.record(B, None, response(quote), 1000)
+            report = await scan_catalog(
+                Fetch(),
+                store,
+                page_budget=2,
+                clock=lambda: 1030,
+                screen=Screen(),
+                priority_watch=True,
+            )
+            assert report["reason"] == "rate_limited"
+            assert report["priority_pending"] == 1
+            assert store.claim_priority(1090, set(), None) is None
+            assert store.claim_priority(1120, set(), None)[0] == listing
+
+    asyncio.run(exercise())

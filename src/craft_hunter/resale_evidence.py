@@ -68,7 +68,8 @@ def estimate_resale(windows, ask_price, rate, *, now, floor=None):
     week = next((window for window in windows if window.days == 7), None)
     baseline = week.conservative_exit if week else None
     if not money(baseline, positive=True):
-        return ResaleEvidence("UNAVAILABLE", reason="SALES_UNAVAILABLE")
+        reason = "RESALE_TOO_FEW_EXACT" if week and week.observed else "SALES_UNAVAILABLE"
+        return ResaleEvidence("UNAVAILABLE", reason=reason)
     if not money(rate) or rate >= 1:
         return ResaleEvidence("UNAVAILABLE", reason="seller_rate_unverified")
     if floor is not None and not money(floor, positive=True):

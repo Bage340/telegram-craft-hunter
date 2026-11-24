@@ -10,7 +10,12 @@ from .market_history import DAY
 from .markets import FeeSchedule
 from .portals_catalog import PAUSE_REASONS
 from .portals_exit import resolve_seller_rate
-from .portals_history_chain import HistoryChain, check_history_page, extend_history
+from .portals_history_chain import (
+    HistoryChain,
+    check_history_page,
+    extend_history,
+    refresh_history_head,
+)
 from .resale_market import competition_filters, exact_competition
 from .valuation import classify_number
 
@@ -45,6 +50,7 @@ class MarketScreen:
         self.best = {}
         self.sample_type = "ask"
         self.by_sample = Counter()
+        self.resale_evidence = Counter()
         self.history_visited = set()
         self.competition_available = True
         self.local_seconds = 0.0
@@ -96,10 +102,17 @@ class MarketScreen:
             self.counts["history_joined_pages"] += not head
         next_cursor = page.next_cursor if page.next_cursor != cursor else None
         keep_deep = (
-            head and stored is not None and not page.terminal and (earlier or verified is None)
+            head
+            and stored is not None
+            and not page.terminal
+            and (verified is None or (earlier and earlier.head_keys))
         )
         saved = earlier if keep_deep else verified
         keep_cursor = stored if keep_deep else next_cursor
+        if head and earlier and (joined := refresh_history_head(checked, earlier, started)):
+            saved = verified = joined
+            keep_cursor = joined.next_cursor
+            self.counts["history_refreshed_chains"] += 1
         self.counts["history_new"] += self.sales.record(
             "portals",
             collection,
@@ -112,7 +125,7 @@ class MarketScreen:
         self.counts["history_rows"] += result.rows
         self.counts["history_verified_rows"] += sum(q.unit_price_verified for q in result.quotes)
         if verified and verified.oldest <= verified.head_at:
-            self.sales.cover("portals", collection, verified.oldest, verified.head_at)
+            self.sales.cover_history_chain("portals", collection, verified.oldest, verified.head_at)
             if head and page.terminal:
                 self.counts["terminal_history_heads"] += 1
         return pause
@@ -243,6 +256,17 @@ class MarketScreen:
         self.counts["assessed"] += 1
         self.by_sample[self.sample_type] += 1
         self.counts["asks_with_comparables"] += any(window.observed for window in result.windows)
+        week = result.windows[0] if result.windows else None
+        if week:
+            self.counts["asks_with_exact_7d"] += week.exact > 0
+            self.counts["asks_with_3_exact_7d"] += (week.distinct_exact or 0) >= 3
+        forecast = result.resale.forecast
+        confidence = forecast.evidence if forecast else "ENTRY_UNVERIFIED"
+        self.resale_evidence[confidence] += 1
+        listed_at = result.ask.source_at
+        if listed_at is not None and 0 <= result.ask.observed_at - listed_at <= 600:
+            self.counts["recently_listed_assessed"] += 1
+            self.counts["recent_listing_age_s_sum"] += round(result.ask.observed_at - listed_at)
         self._strategy(
             "bid", self.bid, result, result.bid.cashflow, result.bid_result, result.bid.blockers
         )
@@ -277,6 +301,7 @@ class MarketScreen:
             "local_analysis_seconds": round(self.local_seconds, 5),
             "bid": dict(self.bid),
             "resale": dict(self.resale),
+            "resale_evidence": dict(self.resale_evidence),
             "rejections": dict(self.rejections),
             "best": {
                 strategy: {

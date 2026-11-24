@@ -1,8 +1,11 @@
 import asyncio
 import time
+from dataclasses import replace
 from decimal import Decimal
 from types import SimpleNamespace
 from uuid import UUID
+
+import pytest
 
 from craft_hunter import flipping_cards
 from craft_hunter.flipping_alerts import OpportunityPublisher
@@ -12,11 +15,15 @@ from craft_hunter.market_history import SaleWindow
 from craft_hunter.markets import FeeSchedule, MarketSnapshot, Quote
 from craft_hunter.portals_listing import PORTALS_SHARE_SOURCE, portals_share_url
 from craft_hunter.purchase import Audience, PortalsPurchase, PurchaseCoordinator
+from craft_hunter.resale_market import Competition
 
 COL, LISTING, BID = (str(UUID(int=i)) for i in (701, 702, 703))
 
 
-def test_positive_fixture_delivers_one_signed_route_and_refuses_changed_bid(tmp_path, monkeypatch):
+@pytest.mark.parametrize("strategy", ("BID", "TRADE"))
+def test_positive_fixture_delivers_one_signed_route_and_rechecks_exit(
+    tmp_path, monkeypatch, strategy
+):
     class Router:
         owner_user_id, bot_user_id, chat_id = 11, 22, -33
 
@@ -42,6 +49,9 @@ def test_positive_fixture_delivers_one_signed_route_and_refuses_changed_bid(tmp_
 
     class Source:
         active = True
+        floor = Decimal("19.123456789012345678901")
+        wallet_reads = 0
+        wallet_available = Decimal(0)
 
         async def detail(self, collection, listing):
             return MarketSnapshot("portals", "ok", (ask,))
@@ -50,12 +60,17 @@ def test_positive_fixture_delivers_one_signed_route_and_refuses_changed_bid(tmp_
             return MarketSnapshot("portals", "ok", fees=FeeSchedule(seller_rate=Decimal("0.02")))
 
         async def balance(self):
+            self.wallet_reads += 1
             return SimpleNamespace(
-                reason="", currency="GRAM", available=Decimal(30), frozen=Decimal(0)
+                reason="", currency="GRAM", available=self.wallet_available, frozen=Decimal(0)
             )
 
         async def zero_commission(self, collection):
             return False
+
+        async def scoped_asks(self, collection, filters):
+            competitor = replace(ask, native_id=str(UUID(int=704)), price=self.floor)
+            return MarketSnapshot("portals", "ok", (ask, competitor))
 
         async def scoped_offers(self, collection, scope, *, limit):
             if self.active:
@@ -95,8 +110,38 @@ def test_positive_fixture_delivers_one_signed_route_and_refuses_changed_bid(tmp_
         expiry_known=True,
     )
     windows = (SaleWindow(7, "PARTIAL", 10, 10, Decimal(18), Decimal(18), exact=10),)
-    assessment = assess(ask, (bid,), Decimal("0.02"), windows, make_policy(), now=now)
     source = Source()
+    if strategy == "TRADE":
+        ask = replace(ask, gift_name="Подарок" * 10, telegram_reference="Gift-8621")
+        windows = tuple(
+            SaleWindow(
+                days,
+                "COVERED_REPLAY",
+                12,
+                12,
+                Decimal(22),
+                Decimal(21),
+                source.floor,
+                exact=12,
+                distinct_exact=12,
+                linked_sales=4,
+                median_listed_seconds=3600,
+                listed_low_seconds=1200,
+                listed_high_seconds=7200,
+            )
+            for days in (7, 14, 30)
+        )
+        assessment = assess(
+            ask,
+            (),
+            Decimal("0.02"),
+            windows,
+            make_policy(),
+            now=now,
+            competition=Competition(source.floor, 1, now + 20),
+        )
+    else:
+        assessment = assess(ask, (bid,), Decimal("0.02"), windows, make_policy(), now=now)
     monkeypatch.setattr(flipping_cards, "verified_photo", lambda quote: b"image-fixture")
 
     async def exercise():
@@ -108,20 +153,39 @@ def test_positive_fixture_delivers_one_signed_route_and_refuses_changed_bid(tmp_
             screen = MarketScreen(source, None)
             await OpportunityPublisher(router, p, None).send(screen, assessment)
             await OpportunityPublisher(router, p, None).send(screen, assessment)
-            assert len(router.cards) == 1
+            assert len(router.cards) == 1 and source.wallet_reads == 0
             assert screen.counts["cards_sent"] == 1
             caption, photo, markup = router.cards[0]
-            assert "T1 · выход по заявке" in caption and "мед. 18" in caption
+            if strategy == "TRADE":
+                assert "T1 · прогноз перепродажи" in caption and "мед. 21" in caption
+                assert "Резерв" in caption and "Q1–Q3" in caption and "30д:" in caption
+            else:
+                assert "T1 · выход по заявке" in caption and "мед. 18" in caption
             assert photo == b"image-fixture"
             buy, link = markup["inline_keyboard"][0]
             assert link["url"] == ask.exact_url
             key = buy["callback_data"].split(":")[-1]
             audience = Audience(11, 22, -33, 44, 55)
+            unavailable = await p.preview(key, audience, now=now)
+            assert unavailable.reason == "insufficient_balance" and not unavailable.nonce
+            source.wallet_available = Decimal(30)
             preview = await p.preview(key, audience, now=now)
             assert preview.nonce
-            source.active = False
-            assert await p.confirm(key, preview.nonce, audience, now=now) == "bid_unavailable"
-            assert p.ledger() == (0, 0)
+            if strategy == "TRADE":
+                floor = source.floor
+                source.floor = Decimal("9")
+                assert await p.confirm(key, preview.nonce, audience, now=now) == (
+                    "resale_exit_above_competition"
+                )
+                assert p.ledger() == (0, 0)
+                source.floor = floor
+                preview = await p.preview(key, audience, now=now)
+                assert await p.confirm(key, preview.nonce, audience, now=now) == "PAPER"
+                assert p.ledger() == (1, 0)
+            else:
+                source.active = False
+                assert await p.confirm(key, preview.nonce, audience, now=now) == "bid_unavailable"
+                assert p.ledger() == (0, 0)
 
     asyncio.run(exercise())
 

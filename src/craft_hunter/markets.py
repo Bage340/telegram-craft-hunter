@@ -480,18 +480,21 @@ def _fees(data: dict) -> FeeSchedule:
     )
 
 
+def quote_from_payload(data: dict) -> Quote:
+    row = data.copy()
+    row["price"], row["fees"] = Decimal(row["price"]), _fees(row["fees"])
+    if row.get("market_floor") is not None:
+        row["market_floor"] = Decimal(row["market_floor"])
+    row["attributes"] = tuple(tuple(a) for a in row["attributes"])
+    row["unknown_reasons"] = tuple(row["unknown_reasons"])
+    return Quote(**row)
+
+
 def _decode(payload: str) -> MarketSnapshot:
     data = json.loads(payload)
-    quotes = []
-    for row in data.pop("quotes"):
-        row["price"], row["fees"] = Decimal(row["price"]), _fees(row["fees"])
-        if row.get("market_floor") is not None:
-            row["market_floor"] = Decimal(row["market_floor"])
-        row["attributes"] = tuple(tuple(a) for a in row["attributes"])
-        row["unknown_reasons"] = tuple(row["unknown_reasons"])
-        quotes.append(Quote(**row))
+    quotes = tuple(map(quote_from_payload, data.pop("quotes")))
     data["fees"] = _fees(data["fees"])
-    return MarketSnapshot(**data, quotes=tuple(quotes))
+    return MarketSnapshot(**data, quotes=quotes)
 
 
 class MarketCache:

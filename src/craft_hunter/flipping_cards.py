@@ -2,18 +2,17 @@
 
 import asyncio
 import io
-import json
 import re
 import time
 from dataclasses import replace
 from datetime import UTC, datetime
-from decimal import Decimal, DecimalException
+from decimal import Decimal
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener
 
 from .bot_api import NoRedirect
 from .markets import Quote
-from .portals_listing import PORTALS_SHARE_SOURCE, portals_share_url
+from .portals_listing import PORTALS_SHARE_SOURCE, portals_share_url, trait_rarities
 from .purchase import MAX_TTL, Audience
 from .telegram_gift_photo import PHOTO_LIMIT, VerifiedGiftPhoto, validate_photo
 
@@ -90,27 +89,10 @@ def _amount(value):
 
 def _trait_labels(quote):
     traits = dict(quote.attributes)
-    rarity = {}
-    try:
-        raw = json.loads(quote.raw_attributes, parse_float=Decimal)
-    except (TypeError, ValueError):
-        raw = None
-    if isinstance(raw, list):
-        for row in raw:
-            if not isinstance(row, dict):
-                continue
-            key, per_mille = row.get("type"), row.get("rarity_per_mille")
-            if (
-                key in ("model", "backdrop", "symbol")
-                and traits.get(key) == row.get("value")
-                and type(per_mille) in (int, Decimal)
-            ):
-                try:
-                    amount = Decimal(per_mille)
-                    if amount.is_finite() and 0 < amount <= 1000:
-                        rarity[key] = f" ({_amount((amount / 10).normalize())}%)"
-                except DecimalException:
-                    continue
+    rarity = {
+        key: f" ({_amount((amount / 10).normalize())}%)"
+        for key, amount in trait_rarities(quote).items()
+    }
     return " / ".join(
         _line(traits[key], 30) + rarity.get(key, "") if key in traits else "н/д"
         for key in ("model", "backdrop", "symbol")

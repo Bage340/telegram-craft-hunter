@@ -196,7 +196,7 @@ class PortalsPurchase:
             return "resale_no_longer_profitable", 0
         return "", competition.valid_until
 
-    async def preflight(self, intent, *, now):
+    async def market_preflight(self, intent):
         if intent["currency"] != "GRAM":
             return Preflight(reason="currency_mismatch")
         detail = await self.source.detail(intent["collection"], intent["listing"])
@@ -226,19 +226,26 @@ class PortalsPurchase:
         # The documented direct internal-balance purchase charges just the ask.
         # No deposit, withdrawal or offer is part of this entry route.
         required = quote.price
-        balance = await self.source.balance()
-        if balance.reason or balance.currency != quote.currency or balance.available is None:
-            return Preflight(required=required, reason=balance.reason or "balance_unknown")
-        if balance.available < required:
-            return Preflight(required, balance.available, balance.frozen, "insufficient_balance")
         exit_check = ExitCheck()
         if "exit_terms" in intent.keys():
             terms = ExitTerms(*json.loads(intent["exit_terms"]))
             exit_check = await self.check_exit(quote, fees.fees, terms)
             if exit_check.reason:
                 return Preflight(reason=exit_check.reason)
+        return Preflight(required=required, valid_until=exit_check.valid_until)
+
+    async def preflight(self, intent, *, now):
+        market = await self.market_preflight(intent)
+        if market.reason:
+            return market
+        required = market.required
+        balance = await self.source.balance()
+        if balance.reason or balance.currency != intent["currency"] or balance.available is None:
+            return Preflight(required=required, reason=balance.reason or "balance_unknown")
+        if balance.available < required:
+            return Preflight(required, balance.available, balance.frozen, "insufficient_balance")
         return Preflight(
-            required, balance.available, balance.frozen, valid_until=exit_check.valid_until
+            required, balance.available, balance.frozen, valid_until=market.valid_until
         )
 
 

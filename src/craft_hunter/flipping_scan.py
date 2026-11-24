@@ -319,6 +319,7 @@ async def run(
                                 keep_scanning=keep_scanning,
                                 cheap_sample=not listings_only,
                                 market_watch=not listings_only,
+                                priority_watch=not listings_only,
                             )
                             if screen is not None:
                                 report["valuation"] = screen.summary()

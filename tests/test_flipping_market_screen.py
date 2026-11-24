@@ -123,7 +123,7 @@ def test_terminal_history_cannot_invent_coverage_before_oldest_sale(tmp_path):
 
         with SaleStore(tmp_path / "sales.sqlite3") as sales:
             await MarketScreen(ShortHistory(), sales)._history(COL)
-            oldest, newest = sales.coverage("portals", COL)
+            oldest, newest = sales.coverage("portals", COL, verified=True)
             assert oldest == NOW - 8 * 86400
             assert newest >= NOW
             assert sales.cursor("portals", COL) is None
@@ -283,3 +283,50 @@ def test_resale_partial_support_requires_distinct_sale_days_and_price_linked_tim
     valuation = estimate_resale((week,), Decimal("6"), Decimal("0.02"), now=now)
     assert valuation.price == Decimal("12")
     assert valuation.linked_sales == 0 and not valuation.can_check_competition
+
+
+def test_unanchored_head_never_refreshes_legacy_deep_coverage(tmp_path):
+    ask = Quote("portals", COL, "ask", Decimal(7), "GRAM", NOW, native_id=ASK)
+    rows = tuple(
+        replace(
+            ask,
+            native_id=f"fresh-{i}",
+            side="trade",
+            source_at=NOW - (i + 1) * 90,
+            status="completed",
+            unit_price_verified=True,
+        )
+        for i in range(20)
+    )
+
+    class FreshHead:
+        async def history_page(self, collection, cursor):
+            assert cursor is None
+            return Page(MarketSnapshot("portals", "ok", rows, rows=20), "16", False)
+
+    async def exercise():
+        with SaleStore(tmp_path / "sales.sqlite3") as sales:
+            oldest, stale = NOW - 30 * 86400, NOW - 600
+            sales.cover("portals", COL, oldest, NOW)
+            sales.cover_history_chain("portals", COL, oldest, stale)
+            sales.record(
+                "portals",
+                COL,
+                (),
+                cursor="32",
+                phase=(stale, False),
+                chain={
+                    "head_at": stale,
+                    "oldest": oldest,
+                    "tail": ["old"] * 4,
+                    "next_cursor": "32",
+                },
+            )
+            await MarketScreen(FreshHead(), sales)._history(COL)
+            assert sales.coverage("portals", COL) == (oldest, NOW)
+            assert sales.coverage("portals", COL, verified=True)[0] > NOW - 3600
+            assert sales.verified_sample("portals", now=time())["covered_collections"]["7"] == 0
+            assert len(sales.portals_chain(COL)["head_keys"]) == 4
+            assert sales.cursor("portals", COL) == "16"
+
+    asyncio.run(exercise())

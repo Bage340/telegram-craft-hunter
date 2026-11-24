@@ -71,7 +71,7 @@ class OpportunityPublisher:
             nonlocal valid_until
             if self.purchase.stopped or (screen.keep_scanning and not screen.keep_scanning()):
                 return False
-            result = await adapter.preflight(intent, now=time.time())
+            result = await adapter.market_preflight(intent)
             if result.reason:
                 screen.rejections["alert:" + result.reason] += 1
             valid_until = result.valid_until or 0.0

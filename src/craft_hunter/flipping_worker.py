@@ -118,20 +118,28 @@ class FlippingWorker:
                 )
                 if corpus := last.get("sales_corpus"):
                     covered = corpus["covered_collections"]
+                    if observed := corpus.get("observed_windows"):
+                        sizes = "/".join(str(observed[str(d)]["sales"]) for d in (7, 14, 30))
+                        lines.append(f"Подтверждённые продажи 7/14/30 дн. {sizes}")
                     lines.append(
                         f"Продажи за 30 дн. {corpus['verified_sales_30d']}"
                         f" · полный охват 7/14/30: {covered['7']}/{covered['14']}/{covered['30']}"
                     )
                 valuation = last.get("valuation", {})
                 routes = ("bid", "resale")
-                candidates = sum(
-                    valuation.get(key, {}).get("paper_candidates", 0) for key in routes
-                )
-                positive = [valuation.get(key, {}).get("positive", 0) for key in routes]
-                lines.append(
-                    f"Оценено {valuation.get('assessed', 0)} · прошли фильтр {candidates}"
-                    f" · плюсы {positive[0]} заявки / {positive[1]} история"
-                )
+                lines.append(f"Оценено {valuation.get('assessed', 0)} · допуск к PAPER")
+                for key, label in zip(routes, ("Заявки", "Перепродажа"), strict=True):
+                    strategy = valuation.get(key, {})
+                    lines.append(
+                        f"{label} {strategy.get('paper_candidates', 0)}"
+                        f" · положительных оценок {strategy.get('positive', 0)}"
+                    )
+                if "priority_checked" in last:
+                    lines.append(
+                        f"Снижения {last['price_drops']} · приоритет "
+                        f"{last['priority_checked']} проверено / "
+                        f"{last['priority_pending']} в очереди"
+                    )
                 rejects = sorted(valuation.get("rejections", {}).items(), key=lambda row: -row[1])[
                     :3
                 ]
