@@ -60,13 +60,20 @@ def _eligible_bid(ask, bid, now):
     )
 
 
-def match_exit(ask: Quote, bids, seller_rate, wallet, *, now: float):
+def entry_blocker(ask, now):
     if not _current(ask, "ask", now):
-        return ExitEstimate(ask, blockers=("ask_unverified_or_stale",))
+        return "ask_unverified_or_stale"
     if ask.single_gift is not True:
-        return ExitEstimate(ask, blockers=("ask_bundle_or_unverified",))
+        return "ask_bundle_or_unverified"
     if ask.unlocked is not True or ask.fiat_in_progress is not False:
-        return ExitEstimate(ask, blockers=("ask_restricted_or_unverified",))
+        return "ask_restricted_or_unverified"
+    return ""
+
+
+def match_exit(ask: Quote, bids, seller_rate, wallet, *, now: float):
+    blocker = entry_blocker(ask, now)
+    if blocker:
+        return ExitEstimate(ask, blockers=(blocker,))
     eligible = (bid for bid in bids if _eligible_bid(ask, bid, now))
     bid = max(eligible, key=lambda quote: quote.price, default=None)
     if bid is None:

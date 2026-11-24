@@ -7,6 +7,7 @@ import time
 from collections import Counter
 from datetime import UTC, datetime
 
+from .flipping_market_screen import MarketScreen
 from .flipping_sources import sources
 from .instance import InstanceLock
 from .market_binding import scope_matches
@@ -246,7 +247,20 @@ async def collect_portals(source, store, collection, page_budget, *, acceptance=
     return report, next(iter(asks.values()), None)
 
 
-async def run(folder, *, markets, collection, tonnel_pages, portals_pages, acceptance=False):
+async def run(
+    folder,
+    *,
+    markets,
+    collection,
+    tonnel_pages,
+    portals_pages,
+    acceptance=False,
+    listings_only=False,
+    policy=None,
+    notify=None,
+    keep_scanning=None,
+    filters=None,
+):
     active = sources(folder, enabled=markets)
     reports = {}
     try:
@@ -257,9 +271,28 @@ async def run(folder, *, markets, collection, tonnel_pages, portals_pages, accep
                 try:
                     if collection is None:
                         with ListingStore(folder / "v15-listings.sqlite3") as listings:
-                            reports["portals"] = await scan_catalog(
-                                active["portals"], listings, page_budget=portals_pages
+                            screen = (
+                                None
+                                if listings_only
+                                else MarketScreen(
+                                    active["portals"],
+                                    store,
+                                    policy=policy,
+                                    notify=notify,
+                                    keep_scanning=keep_scanning,
+                                    filters=filters,
+                                )
                             )
+                            report = await scan_catalog(
+                                active["portals"],
+                                listings,
+                                page_budget=portals_pages,
+                                screen=screen,
+                                keep_scanning=keep_scanning,
+                            )
+                            if screen is not None:
+                                report["valuation"] = screen.summary()
+                            reports["portals"] = report
                     else:
                         reports["portals"], _ = await collect_portals(
                             active["portals"],
@@ -282,6 +315,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--market", action="append", choices=("portals", "tonnel", "mrkt"))
     parser.add_argument("--collection", help="Run the focused Portals acceptance probe")
+    parser.add_argument("--listings-only", action="store_true", help="Skip valuation and history")
     parser.add_argument("--tonnel-pages", type=int, choices=range(1, 21), default=20)
     parser.add_argument("--portals-pages", type=int, choices=range(1, 21), default=4)
     args = parser.parse_args()
@@ -296,11 +330,13 @@ def main():
                 tonnel_pages=args.tonnel_pages,
                 portals_pages=args.portals_pages,
                 acceptance=True,
+                listings_only=args.listings_only,
             )
         )
     report = {"at": _stamp(time.time()), "market_financial_writes": 0, "markets": result}
     payload = json.dumps(report, ensure_ascii=False, indent=2)
-    (folder / "v15-scan-result.json").write_text(payload, encoding="utf-8")
+    report_name = "v15-scan-result.json" if args.collection else "flipping-mvp-scan-result.json"
+    (folder / report_name).write_text(payload, encoding="utf-8")
     print(payload)
 
 

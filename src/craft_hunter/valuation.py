@@ -341,6 +341,7 @@ class MarketEvidence:
     transfer_verified: bool = False
     entry_fees: Decimal | None = None
     material_attributes_match: bool = False
+    exit_observed: bool = False
 
 
 @dataclass(frozen=True)
@@ -375,6 +376,7 @@ class ValuationPolicy:
     max_market_age_seconds: float = 60
     min_comparable_sales: int = 3
     enable_t3: bool = False
+    allow_conditional_bid: bool = False
 
     def __post_init__(self):
         if tuple(t.tier for t in self.tiers) != ("T1", "T2", "T3"):
@@ -460,7 +462,14 @@ def _market_errors(
         (m.exit_kind == "ASK", "ASK_IS_NOT_EXIT"),
         (m.exit_kind not in {"ASK", "BID", "TRADE"}, "EXIT_UNKNOWN"),
         (
-            m.exit_kind == "BID" and (m.exit_executable is not True or m.active_bids < 1),
+            m.exit_kind == "BID"
+            and (
+                m.active_bids < 1
+                or (
+                    m.exit_executable is not True
+                    and (p.allow_conditional_bid is not True or m.exit_observed is not True)
+                )
+            ),
             "BID_NOT_EXECUTABLE",
         ),
         (
@@ -502,7 +511,11 @@ def score_opportunity(
     # Legacy external valuations did not provide separate entry/exit allocations.
     denominator = cost if market.entry_fees is None else market.acquisition_cost + market.entry_fees
     roi = profit / denominator
-    notes = ("ESTIMATED_EXIT_FROM_TRADES",) if market.exit_kind == "TRADE" else ()
+    notes = ()
+    if market.exit_kind == "TRADE":
+        notes = ("ESTIMATED_EXIT_FROM_TRADES",)
+    elif market.exit_executable is not True:
+        notes = ("CONDITIONAL_BID",)
     for threshold in policy.tiers:
         failures = tuple(
             reason

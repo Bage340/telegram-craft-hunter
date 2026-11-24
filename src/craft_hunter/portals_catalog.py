@@ -98,6 +98,12 @@ class ListingStore:
             (now - HEAD_INTERVAL, now - 30, now - HEAD_INTERVAL, limit),
         ).fetchall()
 
+    def commission(self, collection):
+        row = self.db.execute(
+            "SELECT zero_commission FROM market_collections WHERE id=? AND active=1", (collection,)
+        ).fetchone()
+        return bool(row[0]) if row and row[0] in (0, 1) else None
+
     def failed(self, collection, reason, now):
         with self.db:
             self.db.execute(
@@ -196,7 +202,9 @@ class ListingStore:
         }
 
 
-async def scan_catalog(source, store, *, page_budget=4, clock=time.time):
+async def scan_catalog(
+    source, store, *, page_budget=4, clock=time.time, screen=None, keep_scanning=None
+):
     started = clock()
     calls, changes, scanned = [], Counter(), set()
     reason = ""
@@ -219,6 +227,9 @@ async def scan_catalog(source, store, *, page_budget=4, clock=time.time):
         and started - catalog_at <= CATALOG_MAX_AGE
     ):
         for collection, offset in store.due(clock(), page_budget):
+            if keep_scanning and not keep_scanning():
+                reason = "paused"
+                break
             page = await source.listing_page(collection, offset)
             snapshot = page.snapshot
             now = clock()
@@ -235,6 +246,16 @@ async def scan_catalog(source, store, *, page_budget=4, clock=time.time):
             if snapshot.status in {"ok", "empty"}:
                 scanned.add(collection)
                 changes.update(store.record(collection, offset, page, now))
+                if screen is not None:
+                    reason = await screen.page(
+                        collection,
+                        snapshot.quotes,
+                        store.commission(collection),
+                        head=offset is None,
+                    )
+                    if reason:
+                        store.pause(clock() + 30)
+                        break
                 continue
             reason = snapshot.reason
             store.failed(collection, reason, now)

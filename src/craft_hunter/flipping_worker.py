@@ -123,6 +123,9 @@ class FlippingWorker:
                     collection=None,
                     tonnel_pages=2,
                     portals_pages=4,
+                    keep_scanning=lambda: (
+                        self.settings()[1]["enabled"] and not self.purchase.stopped
+                    ),
                 )
         except InstanceBusy:
             self._health("SCANNER_BUSY")
