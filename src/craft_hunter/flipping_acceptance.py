@@ -36,6 +36,7 @@ async def exercise(folder, stream, args):
             tonnel_pages=1,
             portals_pages=args.catalog_pages if catalog_only else args.screen_pages,
             listings_only=catalog_only,
+            price_update_watch=not args.snapshot_only,
             keep_scanning=lambda: remaining() > 0,
         )
         report = {
@@ -74,6 +75,7 @@ def main():
     parser.add_argument("--screen-cycles", type=int, default=5, choices=range(21))
     parser.add_argument("--catalog-pages", type=int, default=14, choices=range(1, 21))
     parser.add_argument("--screen-pages", type=int, default=6, choices=range(1, 13))
+    parser.add_argument("--snapshot-only", action="store_true")
     parser.add_argument("--interval", type=int, default=30)
     parser.add_argument("--seconds", type=int, default=1200)
     args = parser.parse_args()

@@ -113,6 +113,9 @@ class SaleStore:
             CREATE TABLE IF NOT EXISTS sales_backfill_attempt(
                 collection TEXT PRIMARY KEY, last_at REAL NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS sales_head_refresh_attempt(
+                collection TEXT PRIMARY KEY, last_at REAL NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS sales_scan_phase(
                 market TEXT NOT NULL, scope TEXT NOT NULL, head_at REAL NOT NULL,
                 last_was_head INTEGER NOT NULL, PRIMARY KEY(market,scope));
@@ -121,6 +124,16 @@ class SaleStore:
                 newest REAL NOT NULL, PRIMARY KEY(market,scope));
             CREATE TABLE IF NOT EXISTS sales_focused_reads(
                 scope TEXT PRIMARY KEY, at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS sales_focused_progress(
+                scope TEXT PRIMARY KEY, offset INTEGER NOT NULL, tail TEXT NOT NULL,
+                requests INTEGER NOT NULL, independent_new INTEGER NOT NULL,
+                status TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS market_decisions(
+                market TEXT NOT NULL, listing TEXT NOT NULL, category TEXT NOT NULL,
+                observed REAL NOT NULL, basis TEXT NOT NULL,
+                PRIMARY KEY(market,listing,category,observed)
             );
             CREATE TABLE IF NOT EXISTS sales_verified_coverage(
                 market TEXT NOT NULL, scope TEXT NOT NULL, oldest REAL NOT NULL,
@@ -172,8 +185,71 @@ class SaleStore:
                ORDER BY b.last_at NULLS FIRST,p.collection"""
         ).fetchall()
 
+    def due_coverage_refresh(self, now, *, has_backfill):
+        if has_backfill:
+            refresh_at = self.db.execute(
+                "SELECT coalesce(max(last_at),0) FROM sales_head_refresh_attempt"
+            ).fetchone()[0]
+            backfill_at = self.db.execute(
+                "SELECT coalesce(max(last_at),0) FROM sales_backfill_attempt"
+            ).fetchone()[0]
+            if refresh_at > backfill_at:
+                return ()
+        return self.db.execute(
+            """SELECT c.scope FROM sales_verified_coverage c
+               JOIN sales_portals_chain p ON p.collection=c.scope AND p.checkpoint!='{}'
+               LEFT JOIN sales_head_refresh_attempt a ON a.collection=c.scope
+               WHERE c.market='portals' AND c.oldest<=? AND c.newest BETWEEN ? AND ?
+                 AND (a.last_at IS NULL OR a.last_at<=?)
+               ORDER BY a.last_at NULLS FIRST,c.newest,c.scope""",
+            (now - 7 * DAY, now - 2 * DAY, now - 180, now - 180),
+        ).fetchall()
+
+    def record_head_refresh_attempt(self, collection, now):
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO sales_head_refresh_attempt VALUES(?,?)", (collection, now)
+            )
+
+    @staticmethod
+    def _focused_scope(collection, traits):
+        return json.dumps((collection, traits), sort_keys=True)
+
+    def focused_progress(self, collection, traits):
+        row = self.db.execute(
+            "SELECT offset,tail,requests,independent_new,status "
+            "FROM sales_focused_progress WHERE scope=?",
+            (self._focused_scope(collection, traits),),
+        ).fetchone()
+        if row is None:
+            return 0, (), 1.0, "new"
+        offset, tail, requests, independent, status = row
+        return offset, tuple(json.loads(tail)), independent / requests, status
+
+    def record_focused_progress(self, collection, traits, *, offset, tail, added, status):
+        with self.db:
+            self.db.execute(
+                """INSERT INTO sales_focused_progress VALUES(?,?,?,1,?,?)
+                   ON CONFLICT(scope) DO UPDATE SET offset=excluded.offset,tail=excluded.tail,
+                     status=excluded.status, requests=requests+1,
+                     independent_new=independent_new+excluded.independent_new""",
+                (self._focused_scope(collection, traits), offset, json.dumps(tail), added, status),
+            )
+
+    def independent_new_gifts(self, collection, quotes, now):
+        known = {
+            row[0]
+            for row in self.db.execute(
+                """SELECT DISTINCT gift FROM completed_sales
+                   WHERE market='portals' AND collection=? AND currency='GRAM'
+                   AND unit_verified=1 AND source_at BETWEEN ? AND ?""",
+                (collection, now - 30 * DAY, now),
+            )
+        }
+        return len({quote.native_id for quote in quotes} - known)
+
     def reserve_focused_read(self, collection, traits, now):
-        scope = json.dumps((collection, traits), sort_keys=True)
+        scope = self._focused_scope(collection, traits)
         with self.db:
             self.db.execute("DELETE FROM sales_focused_reads WHERE at<=?", (now - DAY,))
             recent = self.db.execute("SELECT max(at) FROM sales_focused_reads").fetchone()[0]
@@ -327,6 +403,13 @@ class SaleStore:
             self.db.execute(
                 "DELETE FROM sales_replay_generation WHERE market=? AND scope=?", (market, scope)
             )
+
+    def record_market_decisions(self, rows):
+        if rows:
+            with self.db:
+                self.db.executemany(
+                    "INSERT OR IGNORE INTO market_decisions VALUES(?,?,?,?,?)", rows
+                )
 
     def verified_sample(self, market, *, now):
         total, collections, distinct = self.db.execute(

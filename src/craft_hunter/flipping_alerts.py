@@ -90,6 +90,7 @@ class OpportunityPublisher:
             assessment.windows,
             dedupe_key=dedupe,
             economics=flow,
+            comparisons=getattr(assessment, "comparisons", ()),
             valuation=valuation,
             fallback_photo=self.fallback_photo,
             verify=verify,

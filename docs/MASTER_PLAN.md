@@ -13,6 +13,12 @@
 назначением. «Купить» открывает привязанный к сообщению PAPER preview,
 а отдельное подтверждение записывает симуляцию.
 
+Сравнения A–D строятся из отдельных распределений цен и независимых
+подарков. Уровни B–D используются для диагностики. INSTANT BID и
+MARKET FLIP сохраняют строгий допуск. WATCHLIST включается владельцем
+отдельно. События price_update направляют лот на точное чтение.
+
+[Этап 4 · A–D, WATCHLIST и события цены](FLIPPING_STAGE4.md) ·
 [Приёмка Flipping MVP](FLIPPING_MVP_PROGRESS.md) ·
 [Возможности](MARKET_CAPABILITIES.md) · [Схема PAPER](PURCHASE_DESIGN.md) ·
 [Приёмка](FLIPPING_THREE_MARKETS_REPORT_2026-11-23.md)

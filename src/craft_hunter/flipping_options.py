@@ -5,12 +5,13 @@ from decimal import Decimal
 
 from .valuation import classify_number
 
-MARKET_SWITCHES = ("enabled", "portals", "tonnel", "mrkt")
+TOGGLES = ("enabled", "portals", "tonnel", "mrkt", "watchlist")
 DEFAULT_OPTIONS = {
     "enabled": False,
     "portals": True,
     "tonnel": True,
     "mrkt": True,
+    "watchlist": False,
     "profit": "0.5",
     "roi": "5",
     "tiers": ["T1", "T2"],
@@ -28,7 +29,7 @@ ROI_PRESETS = ("5", "10", "20")
 
 
 def modify(options, action):
-    if action in MARKET_SWITCHES:
+    if action in TOGGLES:
         return {**options, action: not options[action]}
     if action in {"stop", "resume"}:
         return options

@@ -338,3 +338,83 @@ def test_flipping_panel_validates_owner_filters_tiers_and_emergency_stop(tmp_pat
         assert paper.stopped and not worker.settings()[1]["enabled"]
         assert asyncio.run(panel.process_update(callback(5, "control:flip:4:resume"))) == "stale"
         assert paper.stopped
+
+
+def test_watchlist_toggle_is_owner_only_and_diagnostic(tmp_path):
+    from craft_hunter.flipping_worker import FlippingWorker
+    from craft_hunter.purchase import PurchaseCoordinator
+
+    api = FakeTransport()
+    with Store(tmp_path / "db") as store, PurchaseCoordinator(tmp_path / "paper") as paper:
+        worker = FlippingWorker(store, tmp_path / "market", paper)
+        panel = ControlPanel(store, api, IDENTITY, purchase=paper, flipping=worker)
+        assert worker.settings()[1]["watchlist"] is False
+        report = {
+            "markets": {
+                "portals": {
+                    "available_collections": 1,
+                    "checked_collections": 1,
+                    "tracked_listings": 3,
+                    "fresh_listings": 2,
+                    "valuation": {
+                        "comparison_levels": {"A": 2, "B": 7},
+                        "watchlist": {
+                            "candidates": 1,
+                            "by_level": {"B": 1},
+                            "recent": [
+                                {"gift": "Myth Mask #30", "level": "B", "reason": "LOW_SAMPLE"}
+                            ],
+                        },
+                    },
+                }
+            },
+        }
+        store.set_state("flipping_last_scan", report)
+        content, _ = worker.panel()
+        assert "WATCHLIST" in content and "Myth Mask #30" not in content
+        assert asyncio.run(
+            panel.process_update(callback(2, "control:flip:1:watchlist", user=99))
+        ) == ("ignored")
+        assert worker.settings()[1]["watchlist"] is False
+        assert asyncio.run(panel.process_update(callback(3, "control:flip:1:watchlist"))) == "sent"
+        assert worker.settings()[1]["watchlist"] is True
+        assert asyncio.run(panel.process_update(callback(4, "control:flip:1:watchlist"))) == "stale"
+        content, buttons = worker.panel()
+        assert "INSTANT BID" in content and "MARKET FLIP" in content
+        assert "A 2" in content and "B 7" in content
+        assert "WATCHLIST" in content and "Myth Mask #30" in content and "LOW_SAMPLE" in content
+        assert not any("paper:" in b.get("callback_data", "") for row in buttons for b in row)
+        assert paper.ledger() == (0, 0)
+
+
+def test_successful_market_cycle_is_retained_after_source_failure(tmp_path, monkeypatch):
+    from craft_hunter import flipping_worker as module
+    from craft_hunter.purchase import PurchaseCoordinator
+
+    statuses = iter(
+        (
+            {"status": "READ_ONLY", "reason": ""},
+            {"status": "unavailable", "reason": "rate_limited"},
+        )
+    )
+    watchlist_modes = []
+
+    async def scan(folder, **settings):
+        assert settings["keep_scanning"]()
+        watchlist_modes.append(settings["watchlist_enabled"])
+        return {"portals": next(statuses)}
+
+    monkeypatch.setattr(module, "run", scan)
+    with Store(tmp_path / "db") as store, PurchaseCoordinator(tmp_path / "paper") as paper:
+        worker = module.FlippingWorker(store, tmp_path / "market", paper)
+        assert worker.update(1, "enabled")
+        asyncio.run(worker.cycle(("portals",)))
+        last_success = store.get_state("flipping_last_success")
+        assert last_success > 0
+        assert store.get_state("flipping_health")["status"] == "PAPER_ACTIVE"
+        assert worker.update(2, "watchlist")
+        asyncio.run(worker.cycle(("portals",)))
+        assert watchlist_modes == [False, True]
+        assert store.get_state("flipping_last_success") == last_success
+        assert store.get_state("flipping_health")["status"] == "PAPER_WAITING_DATA"
+        assert "Последний успешный цикл" in worker.panel()[0]

@@ -157,10 +157,10 @@ def test_positive_fixture_delivers_one_signed_route_and_rechecks_exit(
             assert screen.counts["cards_sent"] == 1
             caption, photo, markup = router.cards[0]
             if strategy == "TRADE":
-                assert "T1 · прогноз перепродажи" in caption and "мед. 21" in caption
+                assert "T1 · MARKET FLIP" in caption and "мед. 21" in caption
                 assert "Резерв" in caption and "Q1–Q3" in caption and "30д:" in caption
             else:
-                assert "T1 · выход по заявке" in caption and "мед. 18" in caption
+                assert "T1 · INSTANT BID" in caption and "мед. 18" in caption
             assert photo == b"image-fixture"
             buy, link = markup["inline_keyboard"][0]
             assert link["url"] == ask.exact_url
@@ -181,6 +181,8 @@ def test_positive_fixture_delivers_one_signed_route_and_rechecks_exit(
                 source.floor = floor
                 preview = await p.preview(key, audience, now=now)
                 assert await p.confirm(key, preview.nonce, audience, now=now) == "PAPER"
+                assert p.ledger() == (1, 0)
+                assert await p.confirm(key, preview.nonce, audience, now=now) == "rejected"
                 assert p.ledger() == (1, 0)
             else:
                 source.active = False
@@ -281,3 +283,76 @@ def test_trait_labels_follow_meaning_and_preserve_reported_rarity():
     )
     text, _ = flipping_cards.card(ask, (), "key", now=100)
     assert "Mask (0.2%) / Black (0.1%) / Bat (0.04%)" in text
+
+
+def test_trade_caption_labels_exact_comparisons_and_honors_utf16_budget():
+    from craft_hunter.flipping_alerts import CardValuation
+    from craft_hunter.purchase import ExitTerms, cashflow
+    from craft_hunter.resale_evidence import ResaleEvidence
+
+    price = Decimal("10.123456789012345678")
+    exit_price = Decimal("17.123456789012345678")
+    fee = Decimal("0.342469135780246913")
+    reserve = Decimal("0.732469135780246913")
+    ask = Quote(
+        "portals",
+        COL,
+        "ask",
+        price,
+        "GRAM",
+        100.0,
+        native_id=LISTING,
+        gift_name="🟢" * 60,
+        gift_number=9722,
+        attributes=(("model", "🟢" * 30), ("backdrop", "🟢" * 30), ("symbol", "🟢" * 30)),
+        exact_url=portals_share_url(LISTING),
+        exact_url_source=PORTALS_SHARE_SOURCE,
+    )
+    comparisons = tuple(
+        SimpleNamespace(
+            level=level,
+            days=days,
+            sales=37,
+            gifts=13,
+            mean=exit_price,
+            median=exit_price,
+            conservative=exit_price,
+            median_low=price,
+            median_high=exit_price,
+        )
+        for level in ("A", "B")
+        for days in (7, 14, 30)
+    )
+    flow = cashflow(price, exit_price, Decimal(0), fee, reserve)
+    valuation = CardValuation(
+        ExitTerms.for_resale(ask, exit_price, Decimal("0.02"), reserve=reserve),
+        fee,
+        "T2",
+        ("N-A", "MONOCHROME"),
+        forecast=ResaleEvidence(
+            "ROBUST_SAMPLE",
+            sample=13,
+            linked_sales=5,
+            median_seconds=67,
+            low_seconds=54,
+            high_seconds=84,
+            risk_reserve=reserve,
+        ),
+        confidence="Сильная частичная выборка",
+        competition_count=11,
+    )
+    text, markup = flipping_cards.card(
+        ask,
+        (),
+        "key",
+        now=100,
+        economics=flow,
+        valuation=valuation,
+        comparisons=comparisons,
+    )
+    assert len(text.encode("utf-16-le")) <= 2048
+    assert "MARKET FLIP" in text and "A · точные" in text
+    assert all(f"{days}д · 37 продаж / 13 нез." in text for days in (7, 14, 30))
+    assert "комиссия" in text and "Резерв" in text and "ROI" in text and "UTC" in text
+    assert "B ·" not in text
+    assert markup["inline_keyboard"][0][1]["url"] == ask.exact_url

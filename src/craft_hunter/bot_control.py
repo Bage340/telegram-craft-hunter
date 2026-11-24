@@ -144,7 +144,8 @@ class ControlPanel:
             if self.flipping is not None:
                 flip = re.fullmatch(
                     r"control:flip:([1-9][0-9]{0,9}):"
-                    r"(portals|tonnel|mrkt|enabled|stop|resume|t[123]|(?:profit|roi)=[0-9.]{1,8})",
+                    r"(portals|tonnel|mrkt|enabled|watchlist|stop|resume|t[123]|"
+                    r"(?:profit|roi)=[0-9.]{1,8})",
                     data,
                 )
                 if flip:

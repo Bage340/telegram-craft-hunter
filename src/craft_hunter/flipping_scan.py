@@ -268,6 +268,8 @@ async def run(
     keep_scanning=None,
     filters=None,
     enabled_tiers=None,
+    watchlist_enabled=False,
+    price_update_watch=True,
 ):
     active = sources(folder, enabled=markets)
     reports = {}
@@ -309,6 +311,7 @@ async def run(
                                     filters=filters,
                                     enabled_tiers=enabled_tiers,
                                     listing_store=listings,
+                                    watchlist_enabled=watchlist_enabled,
                                 )
                             )
                             report = await scan_catalog(
@@ -320,6 +323,7 @@ async def run(
                                 cheap_sample=not listings_only,
                                 market_watch=not listings_only,
                                 priority_watch=not listings_only,
+                                price_update_watch=price_update_watch and not listings_only,
                             )
                             if screen is not None:
                                 report["valuation"] = screen.summary()
