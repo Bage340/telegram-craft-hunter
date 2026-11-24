@@ -26,7 +26,8 @@ class HistoryChain:
     head_keys: tuple[str, ...] = ()
 
 
-def check_history_page(page, started):
+def check_history_page(page, started, *, received=None):
+    upper = started if received is None else received
     result = page.snapshot
     rows = result.quotes
     complete = (
@@ -41,7 +42,7 @@ def check_history_page(page, started):
         not quote.unit_price_verified
         or quote.source_at is None
         or not isfinite(quote.source_at)
-        or not started - 32 * DAY <= quote.source_at <= started
+        or not started - 32 * DAY <= quote.source_at <= upper
         for quote in rows
     ):
         return None

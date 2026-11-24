@@ -458,3 +458,178 @@ def test_focused_history_continuation_needs_a_four_event_overlap():
     gap = quotes(20, 32)
     page = MarketSnapshot("portals", "ok", gap, rows=12)
     assert MarketScreen._focused_seam(page, gap, offset, tail, NOW) == (0, (), "overlap_lost")
+
+
+def test_coverage_refresh_uses_independent_slot_before_certificate_expires(tmp_path):
+    calls = []
+    older = NOW - 8 * 86400
+    sale = Quote(
+        "portals",
+        COL,
+        "trade",
+        Decimal(5),
+        "GRAM",
+        NOW,
+        source_at=older,
+        status="completed",
+        native_id=ASK,
+        event_id="sale-at-head",
+        unit_price_verified=True,
+    )
+
+    async def history_page(collection, cursor):
+        calls.append((collection, cursor))
+        return Page(MarketSnapshot("portals", "ok", (sale,), rows=1), None, True)
+
+    async def exercise():
+        with SaleStore(tmp_path / "sales.sqlite3") as sales:
+            sales.record(
+                "portals",
+                COL,
+                (),
+                cursor=None,
+                phase=(NOW - 200, True),
+                chain={
+                    "tail": ["sale-at-head"],
+                    "oldest": older,
+                    "head_at": NOW - 200,
+                    "next_cursor": None,
+                    "head_keys": ["sale-at-head"],
+                },
+            )
+            sales.cover_history_chain("portals", COL, older, NOW - 200)
+            screen = MarketScreen(SimpleNamespace(history_page=history_page), sales)
+            listings = SimpleNamespace(active_collection=lambda _: True)
+            await screen.backfill(listings)
+            assert calls == [(COL, None)]
+            assert sales.coverage("portals", COL, verified=True) == (older, NOW)
+            assert sales.cursor("portals", COL) is None
+            assert screen.counts["coverage_refresh_proven"] == 1
+            await MarketScreen(SimpleNamespace(history_page=history_page), sales).backfill(listings)
+            assert len(calls) == 1
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("source_delay", (1, 3))
+def test_head_certificate_accepts_sales_during_paced_read_but_not_future_sales(
+    tmp_path, monkeypatch, source_delay
+):
+    ticks = [NOW]
+    monkeypatch.setattr(
+        flipping_market_screen,
+        "time",
+        SimpleNamespace(time=lambda: ticks[0], perf_counter=perf_counter),
+    )
+
+    async def history_page(collection, cursor):
+        ticks[0] = NOW + 2
+        rows = (
+            Quote(
+                "portals",
+                COL,
+                "trade",
+                Decimal(5),
+                "GRAM",
+                NOW,
+                source_at=NOW + source_delay,
+                status="completed",
+                native_id=BID,
+                unit_price_verified=True,
+            ),
+            Quote(
+                "portals",
+                COL,
+                "trade",
+                Decimal(5),
+                "GRAM",
+                NOW,
+                source_at=NOW - 8 * 86400,
+                status="completed",
+                native_id=ASK,
+                unit_price_verified=True,
+            ),
+        )
+        return Page(MarketSnapshot("portals", "ok", rows, rows=2), None, True)
+
+    async def exercise():
+        with SaleStore(tmp_path / "sales.sqlite3") as sales:
+            await MarketScreen(SimpleNamespace(history_page=history_page), sales)._history(COL)
+            expected = (NOW - 8 * 86400, NOW) if source_delay <= 2 else None
+            assert sales.coverage("portals", COL, verified=True) == expected
+
+    asyncio.run(exercise())
+
+
+def test_exhausted_exact_scope_collects_nearby_traits_without_certifying_history(tmp_path):
+    from craft_hunter.market_comparisons import ComparisonIndex
+
+    ask = Quote(
+        "portals",
+        COL,
+        "ask",
+        Decimal(5),
+        "GRAM",
+        NOW,
+        source_at=NOW - 15,
+        native_id=ASK,
+        single_gift=True,
+        self_owned=False,
+        unlocked=True,
+        fiat_in_progress=False,
+        market_floor=Decimal(5),
+        attributes=TRAITS,
+        gift_number=6259,
+    )
+    close = replace(
+        ask,
+        native_id=BID,
+        side="trade",
+        status="completed",
+        source_at=NOW - 120,
+        attributes=(("model", "A"), ("backdrop", "Black"), ("symbol", "other")),
+        unit_price_verified=True,
+    )
+    unrelated = replace(
+        close,
+        native_id=ASK,
+        attributes=(("model", "A"), ("backdrop", "White")),
+    )
+
+    async def history(collection, filters):
+        assert collection == COL
+        assert filters == {"models": "A", "backdrops": "Black"}
+        return MarketSnapshot("portals", "ok", (close, unrelated), rows=2)
+
+    async def exercise():
+        with SaleStore(tmp_path / "sales.sqlite3") as sales:
+            sales.record_focused_progress(
+                COL,
+                {"models": "A", "backdrops": "Black", "symbols": "B"},
+                offset=0,
+                tail=(),
+                added=0,
+                status="terminal",
+            )
+            screen = MarketScreen(SimpleNamespace(scoped_history=history), sales)
+            screen.listing_store = object()
+            screen._prioritize_history(ask, (), ComparisonIndex((), now=NOW).profile(ask))
+            await screen._focused_history()
+            assert sales.coverage("portals", COL, verified=True) is None
+            assert len(sales.comparables(ask, now=NOW)) == 1
+            assert screen.focused_records[0]["level"] == "B"
+
+    asyncio.run(exercise())
+
+
+def test_coverage_maintenance_leaves_next_slot_for_deep_scan(tmp_path):
+    with SaleStore(tmp_path / "sales.sqlite3") as sales:
+        sales.record(
+            "portals", COL, (), cursor="16", chain={"head_keys": ["a"]}, phase=(NOW - 250, False)
+        )
+        sales.cover_history_chain("portals", COL, NOW - 8 * 86400, NOW - 250)
+        sales.record_head_refresh_attempt("another-collection", NOW - 20)
+        assert sales.due_coverage_refresh(NOW, has_backfill=True) == ()
+        assert sales.due_coverage_refresh(NOW, has_backfill=False) == [(COL,)]
+        sales.record_backfill_attempt(COL, NOW - 10)
+        assert sales.due_coverage_refresh(NOW, has_backfill=True) == [(COL,)]

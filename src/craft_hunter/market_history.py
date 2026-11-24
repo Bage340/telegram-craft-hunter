@@ -113,6 +113,9 @@ class SaleStore:
             CREATE TABLE IF NOT EXISTS sales_backfill_attempt(
                 collection TEXT PRIMARY KEY, last_at REAL NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS sales_head_refresh_attempt(
+                collection TEXT PRIMARY KEY, last_at REAL NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS sales_scan_phase(
                 market TEXT NOT NULL, scope TEXT NOT NULL, head_at REAL NOT NULL,
                 last_was_head INTEGER NOT NULL, PRIMARY KEY(market,scope));
@@ -182,16 +185,46 @@ class SaleStore:
                ORDER BY b.last_at NULLS FIRST,p.collection"""
         ).fetchall()
 
+    def due_coverage_refresh(self, now, *, has_backfill):
+        if has_backfill:
+            refresh_at = self.db.execute(
+                "SELECT coalesce(max(last_at),0) FROM sales_head_refresh_attempt"
+            ).fetchone()[0]
+            backfill_at = self.db.execute(
+                "SELECT coalesce(max(last_at),0) FROM sales_backfill_attempt"
+            ).fetchone()[0]
+            if refresh_at > backfill_at:
+                return ()
+        return self.db.execute(
+            """SELECT c.scope FROM sales_verified_coverage c
+               JOIN sales_portals_chain p ON p.collection=c.scope AND p.checkpoint!='{}'
+               LEFT JOIN sales_head_refresh_attempt a ON a.collection=c.scope
+               WHERE c.market='portals' AND c.oldest<=? AND c.newest BETWEEN ? AND ?
+                 AND (a.last_at IS NULL OR a.last_at<=?)
+               ORDER BY a.last_at NULLS FIRST,c.newest,c.scope""",
+            (now - 7 * DAY, now - 2 * DAY, now - 180, now - 180),
+        ).fetchall()
+
+    def record_head_refresh_attempt(self, collection, now):
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO sales_head_refresh_attempt VALUES(?,?)", (collection, now)
+            )
+
     @staticmethod
     def _focused_scope(collection, traits):
         return json.dumps((collection, traits), sort_keys=True)
 
     def focused_progress(self, collection, traits):
         row = self.db.execute(
-            "SELECT offset,tail,requests,independent_new FROM sales_focused_progress WHERE scope=?",
+            "SELECT offset,tail,requests,independent_new,status "
+            "FROM sales_focused_progress WHERE scope=?",
             (self._focused_scope(collection, traits),),
         ).fetchone()
-        return (row[0], tuple(json.loads(row[1])), row[3] / row[2]) if row else (0, (), 1.0)
+        if row is None:
+            return 0, (), 1.0, "new"
+        offset, tail, requests, independent, status = row
+        return offset, tuple(json.loads(tail)), independent / requests, status
 
     def record_focused_progress(self, collection, traits, *, offset, tail, added, status):
         with self.db:

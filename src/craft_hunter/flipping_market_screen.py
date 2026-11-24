@@ -24,8 +24,22 @@ from .portals_history_chain import (
 )
 from .portals_priority import listing_priority
 from .resale_evidence import independent_matches
-from .resale_market import competition_filters, exact_competition
+from .resale_market import TRAIT_KEYS, competition_filters, exact_competition
 from .valuation import classify_number
+
+FOCUS_LEVELS = {
+    "A": ("model", "backdrop", "symbol"),
+    "B": ("model", "backdrop"),
+    "C": ("model",),
+}
+FOCUS_TERMINAL = {
+    "empty",
+    "terminal",
+    "scope_unverified",
+    "page_unverified",
+    "overlap_lost",
+    "offset_limit",
+}
 
 
 class MarketScreen:
@@ -79,16 +93,40 @@ class MarketScreen:
     async def backfill(self, listings):
         if self.keep_scanning and not self.keep_scanning():
             return ""
-        for (collection,) in self.sales.pending_portals_chains():
-            if collection not in self.history_visited and listings.active_collection(collection):
-                self.sales.record_backfill_attempt(collection, time.time())
-                self.counts["independent_history_reads"] += 1
-                if pause := await self._history(collection, deep_only=True):
-                    return pause
-                break
+
+        def available(rows):
+            return next(
+                (
+                    collection
+                    for (collection,) in rows
+                    if collection not in self.history_visited
+                    and listings.active_collection(collection)
+                ),
+                None,
+            )
+
+        now = time.time()
+        pending = available(self.sales.pending_portals_chains())
+        refresh = available(self.sales.due_coverage_refresh(now, has_backfill=pending is not None))
+        if refresh:
+            before = self.sales.coverage("portals", refresh, verified=True)
+            self.sales.record_head_refresh_attempt(refresh, now)
+            self.counts["coverage_refresh_attempts"] += 1
+            self.counts["independent_history_reads"] += 1
+            if pause := await self._history(refresh, head_only=True):
+                return pause
+            after = self.sales.coverage("portals", refresh, verified=True)
+            self.counts["coverage_refresh_proven"] += bool(
+                after and after[0] <= now - 7 * DAY and after[1] > before[1]
+            )
+        elif pending:
+            self.sales.record_backfill_attempt(pending, now)
+            self.counts["independent_history_reads"] += 1
+            if pause := await self._history(pending, deep_only=True):
+                return pause
         return await self._focused_history()
 
-    def _prioritize_history(self, ask, windows):
+    def _prioritize_history(self, ask, windows, comparisons=()):
         if self.listing_store is None or entry_blocker(ask, ask.observed_at):
             return
         week = windows[0] if windows else None
@@ -99,28 +137,41 @@ class MarketScreen:
         floor = self.sample_type == "ask_floor"
         if not (priority or recent or floor):
             return
-        key = (ask.collection_id, tuple(sorted(ask.attributes)))
-        prior = self.focused_history.get(key)
-        progress = prior[2] if prior else self.sales.focused_progress(ask.collection_id, filters)
+        level, attributes, filters, progress = self._choose_focus(ask, filters, comparisons)
+        key = (ask.collection_id, attributes)
         order = (priority, recent, floor, progress[2], -ask.price, ask.observed_at)
-        self.focused_history[key] = max(
-            prior or (order, filters, progress),
-            (order, filters, progress),
-            key=lambda row: row[0],
-        )
+        prior = self.focused_history.get(key)
+        if prior is None or order > prior[0]:
+            self.focused_history[key] = order, filters, progress, level
+
+    def _choose_focus(self, ask, filters, comparisons):
+        supported = {row.level for row in comparisons if row.days == 7 and row.supported}
+        actual = dict(ask.attributes)
+        fallback = None
+        for level, names in FOCUS_LEVELS.items():
+            if level != "A" and (not comparisons or level in supported):
+                continue
+            scoped = {TRAIT_KEYS[name]: filters[TRAIT_KEYS[name]] for name in names}
+            progress = self.sales.focused_progress(ask.collection_id, scoped)
+            target = level, tuple(sorted((name, actual[name]) for name in names)), scoped, progress
+            if fallback is None:
+                fallback = target
+            if progress[0] or progress[3] not in FOCUS_TERMINAL:
+                return target
+        return fallback
 
     async def _focused_history(self):
         if self.keep_scanning and not self.keep_scanning():
             return ""
         ordered = sorted(self.focused_history.items(), reverse=True, key=lambda row: row[1][0])
         now = time.time()
-        for (collection, attributes), (_, filters, progress) in ordered[:12]:
+        for (collection, attributes), (_, filters, progress, level) in ordered[:12]:
             reserved = self.sales.reserve_focused_read(collection, filters, now)
             if reserved is None:
                 break
             if not reserved:
                 continue
-            offset, previous_tail, _ = progress
+            offset, previous_tail, _, _ = progress
             kwargs = {"offset": offset} if offset else {}
             book = await self.source.scoped_history(collection, filters, **kwargs)
             pause = self._check("trade_focused", book)
@@ -146,7 +197,7 @@ class MarketScreen:
                 and quote.currency == "GRAM"
                 and quote.source_at is not None
                 and now - 30 * DAY <= quote.source_at <= now
-                and tuple(sorted(quote.attributes)) == attributes
+                and dict(attributes).items() <= dict(quote.attributes).items()
             )
             new_gifts = self.sales.independent_new_gifts(collection, matches, now)
             next_offset, tail, state = self._focused_seam(book, matches, offset, previous_tail, now)
@@ -158,6 +209,7 @@ class MarketScreen:
                 {
                     "collection": collection,
                     "traits": filters,
+                    "level": level,
                     "offset": offset,
                     "next_offset": next_offset,
                     "status": state,
@@ -196,9 +248,8 @@ class MarketScreen:
             return 0, (), "offset_limit"
         return next_offset, keys[-OVERLAP:], "continue"
 
-    async def _history(self, collection, *, deep_only=False):
+    async def _history(self, collection, *, deep_only=False, head_only=False):
         started = time.time()
-        self.history_visited.add(collection)
         checkpoint = self.sales.portals_chain(collection)
         earlier = None
         if checkpoint:
@@ -206,9 +257,10 @@ class MarketScreen:
         stored = self.sales.cursor("portals", collection) if checkpoint is not None else None
         head_at, last_head = self.sales.scan_phase("portals", collection)
         head_due = checkpoint is None or started - head_at >= 300
-        if stored is None and (deep_only or not head_due):
+        if not head_only and stored is None and (deep_only or not head_due):
             return ""
-        head = not deep_only and (stored is None or (head_due and not last_head))
+        self.history_visited.add(collection)
+        head = head_only or (not deep_only and (stored is None or (head_due and not last_head)))
         cursor = None if head else stored
         page = await self.source.history_page(collection, cursor)
         result = page.snapshot
@@ -216,7 +268,7 @@ class MarketScreen:
         if result.status not in {"ok", "empty"}:
             return pause
 
-        checked = check_history_page(page, started)
+        checked = check_history_page(page, started, received=time.time())
         verified = None
         if checked is not None and (head or (earlier and earlier.next_cursor == cursor)):
             verified = extend_history(checked, None if head else earlier, started)
@@ -442,7 +494,7 @@ class MarketScreen:
         return result
 
     def _record(self, result):
-        self._prioritize_history(result.ask, result.windows)
+        self._prioritize_history(result.ask, result.windows, result.comparisons)
         self.counts["assessed"] += 1
         self.by_sample[self.sample_type] += 1
         self.counts["asks_with_comparables"] += any(window.observed for window in result.windows)
