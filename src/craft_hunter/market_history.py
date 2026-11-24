@@ -358,6 +358,12 @@ def _window(days, now, max_lag, evidence, comparisons, *, sampled=False):
         return SaleWindow(days, "PARTIAL" if rows or evidence else "NO_DATA", observed)
     prices = sorted(row[1] for row in sample)
     middle = median(prices) if prices else None
+    exit_prices = prices
+    if sampled:
+        by_gift = {}
+        for _, amount, _, _, gift, *_ in exact:
+            by_gift[gift] = min(amount, by_gift.get(gift, amount))
+        exit_prices = sorted(by_gift.values())
     flags = []
     if any(row[3] == "COMPOSITE" for row in sample):
         flags.append("COMPOSITE_DEDUP")
@@ -372,7 +378,7 @@ def _window(days, now, max_lag, evidence, comparisons, *, sampled=False):
         observed,
         sum(prices) / observed if prices else None,
         middle,
-        prices[(observed - 1) // 4] if observed >= 3 else None,
+        exit_prices[(len(exit_prices) - 1) // 4] if len(exit_prices) >= 3 else None,
         len(exact),
         len(rows) - len(exact),
         "MATCHED_TRAITS" if len(exact) >= 3 and not flags else "LIMITED",

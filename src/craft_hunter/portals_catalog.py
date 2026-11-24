@@ -357,14 +357,24 @@ async def scan_catalog(
                 store.pause(max(now + (30 if reason == "rate_limited" else 300), head.retry_at))
                 page_budget = 0
             elif groups and screen is not None and (not keep_scanning or keep_scanning()):
-                collection, quotes = min(groups.items(), key=lambda item: _watch_priority(item[1]))
-                pause = await screen.page(
-                    collection, quotes, store.commission(collection), sample="market_head"
-                )
-                if pause:
-                    reason = pause
-                    store.pause(clock() + 30)
-                    page_budget = 0
+                candidates = {}
+                for collection, quotes in groups.items():
+                    if not store.active_collection(collection):
+                        continue
+                    filtered = [q for q in quotes if screen.filters is None or screen.filters(q)]
+                    if filtered:
+                        candidates[collection] = filtered
+                if candidates:
+                    collection, quotes = min(
+                        candidates.items(), key=lambda item: _watch_priority(item[1])
+                    )
+                    pause = await screen.page(
+                        collection, quotes, store.commission(collection), sample="market_head"
+                    )
+                    if pause:
+                        reason = pause
+                        store.pause(clock() + 30)
+                        page_budget = 0
         floor = store.floor_due(clock()) if cheap_sample and page_budget > 1 else None
         jobs = [(floor, None, True)] if floor else []
         rotation = store.due(clock(), page_budget)

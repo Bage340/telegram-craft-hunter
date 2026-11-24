@@ -233,3 +233,32 @@ def test_clean_head_recovers_orphaned_history_cursor(tmp_path):
             assert source.calls == [None, "16"]
 
     asyncio.run(exercise())
+
+
+def test_resale_exit_quartile_uses_one_conservative_price_per_distinct_gift(tmp_path):
+    ask = Quote(
+        "portals",
+        COL,
+        "ask",
+        Decimal("12"),
+        "GRAM",
+        NOW,
+        attributes=TRAITS,
+        native_id=ASK,
+        gift_number=6289,
+    )
+    sale = replace(ask, side="trade", status="completed", unit_price_verified=True)
+    low = [
+        replace(sale, price=Decimal("10"), native_id=f"low-{i}", source_at=NOW - i - 1)
+        for i in range(11)
+    ]
+    repeats = [
+        replace(sale, price=Decimal("18"), native_id="same-expensive", source_at=NOW - i - 20)
+        for i in range(41)
+    ]
+    with SaleStore(tmp_path / "sales.sqlite3") as store:
+        store.record("portals", COL, (*low, *repeats), cursor=None)
+        week = store.windows(ask, now=NOW, sampled=True)[0]
+        assert week.count == 52 and week.distinct_exact == 12
+        assert week.median == Decimal("18")
+        assert week.conservative_exit == Decimal("10")

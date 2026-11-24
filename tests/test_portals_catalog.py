@@ -197,3 +197,42 @@ def test_market_head_reserves_one_slot_and_deduplicates_on_resume(tmp_path):
             assert after["market_head_changes"] == 0 and after["unchanged_listings"] == 1
 
     asyncio.run(exercise())
+
+
+def test_watch_prioritizes_selected_collections_but_records_all(tmp_path):
+    async def exercise():
+        class WatchSource(Source):
+            async def market_head(self):
+                cheaper = replace(ask(B, "cheaper", price="1"), market_floor=Decimal("2"))
+                allowed = replace(ask(A, "allowed", price="2"), market_floor=Decimal("2"))
+                return response(cheaper, allowed).snapshot
+
+        class Selected:
+            checks = []
+
+            @staticmethod
+            def filters(quote):
+                return quote.collection_id == A
+
+            async def page(self, collection, quotes, commission, *, sample):
+                if sample == "market_head":
+                    self.checks.append((collection, len(quotes)))
+                return ""
+
+            async def backfill(self, store):
+                return ""
+
+        screen = Selected()
+        with ListingStore(tmp_path / "market.sqlite") as store:
+            report = await scan_catalog(
+                WatchSource(),
+                store,
+                page_budget=4,
+                market_watch=True,
+                screen=screen,
+                clock=lambda: 1000,
+            )
+            assert report["market_head_changes"] == 2
+            assert screen.checks == [(A, 1)]
+
+    asyncio.run(exercise())
