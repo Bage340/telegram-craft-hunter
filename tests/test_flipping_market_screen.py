@@ -1,17 +1,29 @@
 import asyncio
 from dataclasses import replace
 from decimal import Decimal
-from time import time
+from time import perf_counter
+from types import SimpleNamespace
 from uuid import UUID
 
+import pytest
+
+from craft_hunter import flipping_market_screen
 from craft_hunter.flipping_market_screen import MarketScreen
 from craft_hunter.flipping_sources import Page
-from craft_hunter.market_history import SaleStore
+from craft_hunter.market_history import SaleStore, _window
 from craft_hunter.markets import FeeSchedule, MarketSnapshot, Quote
+from craft_hunter.resale_evidence import estimate_resale
 
 COL, ASK, BID = (str(UUID(int=i)) for i in (100, 200, 300))
 TRAITS = (("model", "A"), ("backdrop", "Black"), ("symbol", "B"))
-NOW = time()
+NOW = 100_000_000.0
+
+
+@pytest.fixture(autouse=True)
+def fixed_screen_clock(monkeypatch):
+    monkeypatch.setattr(
+        flipping_market_screen, "time", SimpleNamespace(time=lambda: NOW, perf_counter=perf_counter)
+    )
 
 
 class Source:
@@ -122,7 +134,7 @@ def test_terminal_history_cannot_invent_coverage_before_oldest_sale(tmp_path):
 
         with SaleStore(tmp_path / "sales.sqlite3") as sales:
             await MarketScreen(ShortHistory(), sales)._history(COL)
-            oldest, newest = sales.coverage("portals", COL)
+            oldest, newest = sales.coverage("portals", COL, verified=True)
             assert oldest == NOW - 8 * 86400
             assert newest >= NOW
             assert sales.cursor("portals", COL) is None
@@ -262,3 +274,156 @@ def test_resale_exit_quartile_uses_one_conservative_price_per_distinct_gift(tmp_
         assert week.count == 52 and week.distinct_exact == 12
         assert week.median == Decimal("18")
         assert week.conservative_exit == Decimal("10")
+
+
+def test_resale_partial_support_requires_distinct_sale_days_and_price_linked_timings():
+    day = 86400
+    now = 100 * day
+    exact = [(now - 4 * day, Decimal("12"), True, "NATIVE", str(n), None, False) for n in range(14)]
+    repeats = [(now - n * day, Decimal("13"), True, "NATIVE", "0", 10, False) for n in range(1, 4)]
+    cheap = [
+        (now - n * day, Decimal("5"), True, "NATIVE", f"cheap-{n}", 10, False) for n in range(1, 5)
+    ]
+    week = _window(7, now, 30, None, exact + repeats, sampled=True)
+    assert week.sale_days == 1 and week.newest_exact_at == now - 4 * day
+    later = [
+        (now - n * day, Decimal("12"), True, "NATIVE", f"later-{n}", None, False)
+        for n in range(1, 4)
+    ]
+    week = _window(7, now, 30, None, exact + later + cheap, sampled=True)
+    valuation = estimate_resale((week,), Decimal("6"), Decimal("0.02"), now=now)
+    assert valuation.price == Decimal("12")
+    assert valuation.linked_sales == 0 and not valuation.can_check_competition
+
+
+def test_unanchored_head_never_refreshes_legacy_deep_coverage(tmp_path):
+    ask = Quote("portals", COL, "ask", Decimal(7), "GRAM", NOW, native_id=ASK)
+    rows = tuple(
+        replace(
+            ask,
+            native_id=f"fresh-{i}",
+            side="trade",
+            source_at=NOW - (i + 1) * 90,
+            status="completed",
+            unit_price_verified=True,
+        )
+        for i in range(20)
+    )
+
+    class FreshHead:
+        async def history_page(self, collection, cursor):
+            assert cursor is None
+            return Page(MarketSnapshot("portals", "ok", rows, rows=20), "16", False)
+
+    async def exercise():
+        with SaleStore(tmp_path / "sales.sqlite3") as sales:
+            oldest, stale = NOW - 30 * 86400, NOW - 600
+            sales.cover("portals", COL, oldest, NOW)
+            sales.cover_history_chain("portals", COL, oldest, stale)
+            sales.record(
+                "portals",
+                COL,
+                (),
+                cursor="32",
+                phase=(stale, False),
+                chain={
+                    "head_at": stale,
+                    "oldest": oldest,
+                    "tail": ["old"] * 4,
+                    "next_cursor": "32",
+                },
+            )
+            await MarketScreen(FreshHead(), sales)._history(COL)
+            assert sales.coverage("portals", COL) == (oldest, NOW)
+            assert sales.coverage("portals", COL, verified=True)[0] > NOW - 3600
+            assert sales.verified_sample("portals", now=NOW)["covered_collections"]["7"] == 0
+            assert len(sales.portals_chain(COL)["head_keys"]) == 4
+            assert sales.cursor("portals", COL) == "16"
+
+    asyncio.run(exercise())
+
+
+def test_focused_history_adds_matching_sales_without_changing_replay_cursor(tmp_path):
+    from craft_hunter.flipping_sources import PortalsSource
+    from craft_hunter.markets import HttpResponse, PortalsAdapter
+    from craft_hunter.portals_catalog import ListingStore
+
+    ask = Quote(
+        "portals",
+        COL,
+        "ask",
+        Decimal(7),
+        "GRAM",
+        NOW,
+        source_at=NOW - 15,
+        native_id=ASK,
+        attributes=TRAITS,
+        gift_number=4376,
+        market_floor=Decimal(7),
+        status="active",
+        unlocked=True,
+        self_owned=False,
+        single_gift=True,
+        fiat_in_progress=False,
+    )
+    matching = replace(
+        ask,
+        side="trade",
+        status="completed",
+        unit_price_verified=True,
+        source_at=NOW - 300,
+        native_id=BID,
+        event_id="exact-1",
+    )
+    irrelevant = replace(matching, event_id="other", attributes=(("model", "B"),))
+    calls = []
+
+    async def scoped_history(collection, traits):
+        calls.append((collection, traits))
+        return MarketSnapshot("portals", "ok", (matching, irrelevant), rows=2)
+
+    async def exercise():
+        source = SimpleNamespace(scoped_history=scoped_history)
+        with (
+            SaleStore(tmp_path / "sales.sqlite3") as sales,
+            ListingStore(tmp_path / "listings.sqlite3") as listings,
+        ):
+            sales.record("portals", COL, (), cursor="32")
+            screen = MarketScreen(source, sales, listing_store=listings)
+            screen._prioritize_history(ask, ())
+            assert await screen._focused_history() == ""
+            assert sales.cursor("portals", COL) == "32"
+            assert sales.coverage("portals", COL, verified=True) is None
+            assert screen.summary()["focused_history_new"] == 1
+            assert sales.verified_sample("portals", now=NOW)["verified_sales_30d"] == 1
+            second = MarketScreen(source, sales, listing_store=listings)
+            second._prioritize_history(ask, ())
+            assert await second._focused_history() == ""
+            assert len(calls) == 1
+            sales.cover_history_chain("portals", COL, NOW - 86400, NOW)
+            sales.record("portals", COL, (matching,), cursor=None, focused=True)
+            assert sales.coverage("portals", COL, verified=True) is not None
+            later_discovered = replace(matching, event_id="missing", source_at=NOW - 500)
+            assert sales.record("portals", COL, (later_discovered,), cursor=None, focused=True) == 1
+            assert sales.coverage("portals", COL, verified=True) is None
+            assert sales.cursor("portals", COL) is None
+            assert sales.verified_sample("portals", now=NOW)["verified_sales_30d"] == 2
+            traits = calls[0][1]
+            assert sales.reserve_focused_read(COL, traits, NOW + 181) is False
+            assert sales.reserve_focused_read(COL, {**traits, "symbols": "C"}, NOW + 181)
+
+    asyncio.run(exercise())
+
+    def get(url, *, params, headers):
+        assert url.endswith("/market/actions/")
+        assert params["action_types"] == "buy" and params["filter_by_models"] == "A"
+        assert params["filter_by_backdrops"] == "Black" and params["filter_by_symbols"] == "B"
+        return HttpResponse(200, {"actions": []})
+
+    adapter = PortalsAdapter(get, partner_key="fixture")
+    assert (
+        PortalsSource(adapter)
+        .scoped_history(COL, {"models": "A", "backdrops": "Black", "symbols": "B"})
+        .status
+        == "empty"
+    )

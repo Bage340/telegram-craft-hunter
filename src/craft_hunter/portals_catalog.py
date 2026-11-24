@@ -7,6 +7,9 @@ from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
 from decimal import Decimal, DecimalException
 
+from .markets import quote_from_payload
+from .portals_priority import PRIORITY_TTL, listing_priority
+
 CATALOG_TTL = 6 * 3600
 CATALOG_MAX_AGE = 24 * 3600
 HEAD_INTERVAL = 300
@@ -46,6 +49,13 @@ class ListingStore:
             CREATE INDEX IF NOT EXISTS market_listings_fresh ON market_listings(last_seen);
             CREATE INDEX IF NOT EXISTS market_listings_collection
                 ON market_listings(collection,last_seen);
+            CREATE TABLE IF NOT EXISTS listing_price_episodes(
+                listing TEXT NOT NULL, collection TEXT NOT NULL, listed_at REAL NOT NULL,
+                currency TEXT NOT NULL, price TEXT NOT NULL, first_seen REAL NOT NULL,
+                last_seen REAL NOT NULL, PRIMARY KEY(listing,listed_at,currency,price)
+            );
+            CREATE INDEX IF NOT EXISTS listing_episode_recent
+                ON listing_price_episodes(collection,last_seen);
             CREATE TABLE IF NOT EXISTS listing_events(
                 id INTEGER PRIMARY KEY, listing TEXT NOT NULL, kind TEXT NOT NULL,
                 at REAL NOT NULL, price TEXT NOT NULL, currency TEXT NOT NULL
@@ -53,6 +63,10 @@ class ListingStore:
             CREATE INDEX IF NOT EXISTS listing_events_listing ON listing_events(listing,at);
             CREATE TABLE IF NOT EXISTS listing_floor_scan(
                 collection TEXT PRIMARY KEY, at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS listing_priority(
+                listing TEXT PRIMARY KEY, observed REAL NOT NULL, expires REAL NOT NULL,
+                priority INTEGER NOT NULL, retry REAL NOT NULL
             );
             CREATE TABLE IF NOT EXISTS listing_scan_fee(
                 id INTEGER PRIMARY KEY CHECK(id=1), observed_at REAL NOT NULL, rate TEXT NOT NULL
@@ -142,7 +156,7 @@ class ListingStore:
                 for quote in quotes.values():
                     outcome = self._record(quote)
                     counts[outcome] += 1
-                    if outcome in {"new", "price_changed"}:
+                    if outcome in {"new", "price_changed", "price_drop"}:
                         changed[quote.collection_id].append(quote)
         return counts, changed
 
@@ -232,6 +246,12 @@ class ListingStore:
                 else "unchanged"
             )
         )
+        if (
+            kind == "price_changed"
+            and prior[0] == quote.currency
+            and Decimal(prior[1]) > quote.price
+        ):
+            kind = "price_drop"
         self.db.execute(
             """INSERT INTO market_listings VALUES(?,?,?,?,?,?,?)
                ON CONFLICT(id) DO UPDATE SET currency=excluded.currency,price=excluded.price,
@@ -246,24 +266,119 @@ class ListingStore:
                 json.dumps(asdict(quote), default=str),
             ),
         )
+        self._record_price_episode(quote)
         if kind != "unchanged":
             self.db.execute(
                 "INSERT INTO listing_events(listing,kind,at,price,currency) VALUES(?,?,?,?,?)",
-                (key, kind, at, price, quote.currency),
+                (key, "price_changed" if kind == "price_drop" else kind, at, price, quote.currency),
             )
+            self._record_priority(quote, kind)
         return kind
 
+    def _record_priority(self, quote, kind):
+        score = listing_priority(quote, kind)
+        if score:
+            since = quote.observed_at if kind == "price_drop" else quote.source_at
+            self.db.execute(
+                """INSERT INTO listing_priority VALUES(?,?,?,?,?)
+                   ON CONFLICT(listing) DO UPDATE SET observed=excluded.observed,
+                   expires=excluded.expires,priority=excluded.priority""",
+                (quote.native_id, quote.observed_at, since + PRIORITY_TTL, score, 0),
+            )
+        else:
+            self.db.execute("DELETE FROM listing_priority WHERE listing=?", (quote.native_id,))
+
+    def claim_priority(self, now, exclude, predicate):
+        with self.db:
+            self.db.execute("DELETE FROM listing_priority WHERE expires<=?", (now,))
+            candidates = self.db.execute(
+                """SELECT p.listing,m.collection,p.observed,m.quote FROM listing_priority p
+                   JOIN market_listings m ON m.id=p.listing
+                   JOIN market_collections c ON c.id=m.collection
+                   WHERE c.active=1 AND p.retry<=? AND p.observed<=?
+                   ORDER BY p.priority DESC,p.observed DESC,p.listing""",
+                (now, now),
+            )
+            for listing, collection, observed, data in candidates:
+                if listing in exclude or (
+                    predicate and not predicate(quote_from_payload(json.loads(data)))
+                ):
+                    continue
+                self.db.execute(
+                    "UPDATE listing_priority SET retry=? WHERE listing=?", (now + 90, listing)
+                )
+                return listing, collection, observed
+        return None
+
+    def record_priority_detail(self, quote):
+        with self.db:
+            return self._record(quote)
+
+    def finish_priority(self, listing, observed):
+        with self.db:
+            self.db.execute(
+                "DELETE FROM listing_priority WHERE listing=? AND observed<=?", (listing, observed)
+            )
+
+    def pending_priorities(self, now):
+        return self.db.execute(
+            """SELECT count(*) FROM listing_priority p
+               JOIN market_listings m ON m.id=p.listing
+               JOIN market_collections c ON c.id=m.collection
+               WHERE c.active=1 AND p.expires>?""",
+            (now,),
+        ).fetchone()[0]
+
+    def _record_price_episode(self, quote):
+        listed = quote.source_at
+        seen = quote.observed_at
+        if (
+            listed is None
+            or not 0 < listed <= seen
+            or quote.status != "active"
+            or quote.single_gift is not True
+            or quote.self_owned is not False
+        ):
+            return
+        self.db.execute(
+            """INSERT INTO listing_price_episodes VALUES(?,?,?,?,?,?,?)
+               ON CONFLICT(listing,listed_at,currency,price) DO UPDATE SET
+               first_seen=min(first_seen,excluded.first_seen),
+               last_seen=max(last_seen,excluded.last_seen)""",
+            (
+                quote.native_id,
+                quote.collection_id,
+                listed,
+                quote.currency,
+                str(quote.price.normalize()),
+                seen,
+                seen,
+            ),
+        )
+
     def listing_observations(self, collection, after):
-        observations = {}
+        observations = defaultdict(list)
+        for identity, price, listed, seen in self.db.execute(
+            "SELECT listing,price,listed_at,first_seen FROM listing_price_episodes "
+            "WHERE collection=? AND currency='GRAM' AND last_seen>=?",
+            (collection, after),
+        ):
+            observations[identity].append((Decimal(price), listed, seen))
         for identity, price, seen, data in self.db.execute(
             "SELECT id,price,last_seen,quote FROM market_listings "
-            "WHERE collection=? AND last_seen>=?",
+            "WHERE collection=? AND currency='GRAM' AND last_seen>=?",
             (collection, after),
         ):
             quote = json.loads(data)
             listed = quote.get("source_at")
-            if type(listed) in (float, int) and 0 < listed <= seen and quote.get("single_gift"):
-                observations[identity] = (Decimal(price), listed, seen)
+            if (
+                type(listed) in (float, int)
+                and 0 < listed <= seen
+                and quote.get("single_gift") is True
+                and quote.get("self_owned") is False
+                and quote.get("status") == "active"
+            ):
+                observations[identity].append((Decimal(price), listed, seen))
         return observations
 
     def counts(self, now):
@@ -297,6 +412,30 @@ def _watch_priority(quotes):
     return min(ratios, default=Decimal("Infinity")), -len(quotes)
 
 
+async def _priority_read(source, store, screen, claim, clock, keep_scanning):
+    listing, collection, observed = claim
+    snapshot = await source.detail(collection, listing)
+    if snapshot.reason in PAUSE_REASONS:
+        wait = 30 if snapshot.reason == "rate_limited" else 300
+        store.pause(max(clock() + wait, snapshot.retry_at))
+        return snapshot, "", snapshot.reason
+    if snapshot.status == "empty":
+        store.finish_priority(listing, observed)
+    elif snapshot.status == "ok" and len(snapshot.quotes) == 1:
+        quote = snapshot.quotes[0]
+        if quote.native_id == listing and quote.collection_id == collection:
+            kind = store.record_priority_detail(quote)
+            pause = await screen.page(
+                collection, (quote,), store.commission(collection), sample="ask_priority"
+            )
+            if pause:
+                store.pause(clock() + 30)
+            elif not keep_scanning or keep_scanning():
+                store.finish_priority(listing, max(observed, quote.observed_at))
+            return snapshot, kind, pause
+    return snapshot, "", ""
+
+
 async def scan_catalog(
     source,
     store,
@@ -307,11 +446,12 @@ async def scan_catalog(
     keep_scanning=None,
     cheap_sample=False,
     market_watch=False,
+    priority_watch=False,
 ):
     started = clock()
     calls, changes, scanned = [], Counter(), set()
     reason = ""
-    watch_changes = 0
+    watch_changes = priority_checked = 0
     catalog_at = store.stamp("catalog", float("-inf"))
     if store.stamp("retry", 0) > started:
         reason = "source_cooldown"
@@ -342,7 +482,7 @@ async def scan_catalog(
             page_budget -= 1
             counted, groups = store.record_market_head(head, now)
             changes.update(counted)
-            watch_changes = counted["new"] + counted["price_changed"]
+            watch_changes = counted["new"] + counted["price_changed"] + counted["price_drop"]
             calls.append(
                 {
                     "side": "market_head",
@@ -375,6 +515,33 @@ async def scan_catalog(
                         reason = pause
                         store.pause(clock() + 30)
                         page_budget = 0
+        if (
+            priority_watch
+            and page_budget >= 2
+            and screen is not None
+            and (not keep_scanning or keep_scanning())
+            and (claim := store.claim_priority(clock(), screen.seen, screen.filters))
+        ):
+            page_budget -= 1
+            priority_checked += 1
+            snapshot, outcome, pause = await _priority_read(
+                source, store, screen, claim, clock, keep_scanning
+            )
+            calls.append(
+                {
+                    "side": "ask_priority",
+                    "collection": claim[1],
+                    "status": snapshot.status,
+                    "reason": snapshot.reason,
+                    "rows": snapshot.rows,
+                }
+            )
+            if outcome:
+                scanned.add(claim[1])
+                changes[outcome] += 1
+            if pause:
+                reason = pause
+                page_budget = 0
         floor = store.floor_due(clock()) if cheap_sample and page_budget > 1 else None
         jobs = [(floor, None, True)] if floor else []
         rotation = store.due(clock(), page_budget)
@@ -437,7 +604,10 @@ async def scan_catalog(
         "collections_this_cycle": len(scanned),
         "market_head_changes": watch_changes,
         "new_listings": changes["new"],
-        "price_changes": changes["price_changed"],
+        "price_changes": changes["price_changed"] + changes["price_drop"],
+        "price_drops": changes["price_drop"],
+        "priority_checked": priority_checked,
+        "priority_pending": store.pending_priorities(clock()) if priority_watch else 0,
         "unchanged_listings": changes["unchanged"],
         **store.counts(clock()),
         "elapsed_seconds": round(clock() - started, 3),

@@ -1,12 +1,14 @@
 """PAPER-only screening of sampled resale and eligible current Portals bids."""
 
 from dataclasses import dataclass, replace
-from decimal import Decimal, DecimalException
+from decimal import Decimal
 
 from .market_history import SaleWindow
 from .markets import Quote
 from .portals_exit import ExitEstimate, entry_blocker, match_exit
-from .purchase import Cashflow, cashflow, money
+from .purchase import Cashflow
+from .resale_evidence import ResaleEvidence, estimate_resale, independent_matches
+from .resale_market import Competition
 from .valuation import (
     GiftTraits,
     MarketEvidence,
@@ -40,6 +42,9 @@ class Resale:
     cashflow: Cashflow | None = None
     result: ValuationResult | None = None
     reason: str = ""
+    forecast: ResaleEvidence | None = None
+    competition: Competition | None = None
+    provisional_tier: str | None = None
 
 
 @dataclass(frozen=True)
@@ -52,7 +57,20 @@ class Assessment:
     seller_rate: Decimal | None
 
 
-def _market(ask, gift, price, fee, *, strategy, sample, depth, confidence, demand, material):
+def _market(
+    ask,
+    gift,
+    price,
+    fee,
+    *,
+    strategy,
+    sample,
+    depth,
+    confidence,
+    demand,
+    material,
+    reserve=ZERO,
+):
     return MarketEvidence(
         gift.collection_id,
         gift.model_id,
@@ -63,7 +81,7 @@ def _market(ask, gift, price, fee, *, strategy, sample, depth, confidence, deman
         price,
         ask.price,
         fee,
-        ZERO,
+        reserve,
         confidence,
         demand,
         sample,
@@ -79,61 +97,64 @@ def _market(ask, gift, price, fee, *, strategy, sample, depth, confidence, deman
     )
 
 
-def _independent_matches(window):
-    if window is None:
-        return 0
-    return window.distinct_exact if window.distinct_exact is not None else window.exact
-
-
-def _resale_confidence(week, independent):
+def _resale_confidence(week, independent, forecast):
+    if forecast.evidence == "ROBUST_SAMPLE":
+        return 0.76
     if week.coverage == "COVERED_REPLAY" and "PRICE_OUTLIER" not in week.flags:
-        if independent >= 12 and week.linked_sales >= 4:
+        if independent >= 12 and forecast.linked_sales >= 4:
             return 0.88
-        if independent >= 8 and week.linked_sales >= 3:
+        if independent >= 8 and forecast.linked_sales >= 3:
             return 0.72
     return 0.8 if week.confidence == "MATCHED_TRAITS" else 0.65
 
 
-def _resale(ask, gift, rate, windows, policy, now):
-    week = next((window for window in windows if window.days == 7), None)
-    if not week or week.conservative_exit is None:
-        return Resale(reason="SALES_UNAVAILABLE")
+def _resale(ask, gift, rate, windows, policy, now, competition):
     reason = entry_blocker(ask, now)
     if reason:
         return Resale(reason=reason)
-    if not money(rate) or rate >= 1:
-        return Resale(reason="seller_rate_unverified")
-    try:
-        fee = week.conservative_exit * rate
-        flow = cashflow(ask.price, week.conservative_exit, ZERO, fee, ZERO)
-    except DecimalException:
-        return Resale(reason="invalid_arithmetic")
-    independent = _independent_matches(week)
+    floor = competition.floor if competition and not competition.reason else None
+    forecast = estimate_resale(windows, ask.price, rate, now=now, floor=floor)
+    if forecast.cashflow is None:
+        return Resale(reason=forecast.reason, forecast=forecast)
+    week = next(window for window in windows if window.days == 7)
+    independent = forecast.sample
     evidence = _market(
         ask,
         gift,
-        week.conservative_exit,
-        fee,
+        forecast.price,
+        forecast.seller_fee,
         strategy="TRADE",
         sample=independent,
         depth=0,
-        confidence=_resale_confidence(week, independent),
+        confidence=_resale_confidence(week, independent, forecast),
         demand=min(1, independent / 8),
         material=independent >= 3 and "PRICE_OUTLIER" not in week.flags,
+        reserve=forecast.risk_reserve,
     )
     result = score_opportunity(gift, evidence, policy, now=now)
-    if week.coverage != "COVERED_REPLAY":
-        result = replace(
-            result, status="NEEDS_REVIEW", tier=None, reasons=("SALE_COVERAGE_PARTIAL",)
+    if forecast.evidence == "RESEARCH_SAMPLE":
+        reason = (
+            "SALE_COVERAGE_PARTIAL" if week.coverage != "COVERED_REPLAY" else "SALE_PRICE_UNSTABLE"
         )
-    elif result.status == "ACCEPT" and week.linked_sales < 2:
-        result = replace(
-            result,
-            status="NEEDS_REVIEW",
-            tier=None,
-            reasons=("RELIST_SELL_THROUGH_UNVERIFIED",),
-        )
-    return Resale(week.conservative_exit, fee, flow, result)
+    elif result.status == "ACCEPT":
+        if not forecast.can_check_competition:
+            reason = "RELIST_SELL_THROUGH_UNVERIFIED"
+        elif competition is None:
+            reason = "RESALE_COMPETITION_REQUIRED"
+        elif competition.reason or not competition.valid_until or competition.valid_until <= now:
+            reason = competition.reason or "resale_competition_unverified"
+    provisional_tier = result.tier if reason == "RESALE_COMPETITION_REQUIRED" else None
+    if reason:
+        result = replace(result, status="NEEDS_REVIEW", tier=None, reasons=(reason,))
+    return Resale(
+        forecast.price,
+        forecast.seller_fee,
+        forecast.cashflow,
+        result,
+        forecast=forecast,
+        competition=competition,
+        provisional_tier=provisional_tier,
+    )
 
 
 def best_paper_route(assessment):
@@ -155,7 +176,7 @@ def best_paper_route(assessment):
     return max(scored, default=((0, False, ZERO, ZERO), None))
 
 
-def assess(ask, bids, rate, windows, policy, *, now):
+def assess(ask, bids, rate, windows, policy, *, now, competition=None):
     traits = dict(ask.attributes)
     gift = GiftTraits(
         ask.collection_id,
@@ -171,7 +192,7 @@ def assess(ask, bids, rate, windows, policy, *, now):
         # Observed slot depth supports the conditional BID screen.
         # Comparable sales supply demand evidence for both strategies.
         week = next((window for window in windows if window.days == 7), None)
-        count = _independent_matches(week)
+        count = independent_matches(week)
         depth = bid.bid.depth
         evidence = _market(
             ask,
@@ -186,5 +207,5 @@ def assess(ask, bids, rate, windows, policy, *, now):
             material=bool(gift.symbol_id),
         )
         bid_result = score_opportunity(gift, evidence, policy, now=now)
-    resale = _resale(ask, gift, rate, windows, policy, now)
+    resale = _resale(ask, gift, rate, windows, policy, now, competition)
     return Assessment(ask, windows, bid, bid_result, resale, rate)

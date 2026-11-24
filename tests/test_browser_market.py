@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from craft_hunter import market_read
-from craft_hunter.browser_market import _FETCH_SCRIPT, BrowserGet
+from craft_hunter.browser_market import _FETCH_SCRIPT, BrowserGet, _preflight
 
 URL = "https://portal-market.com/partners/market/config"
 
@@ -326,3 +326,26 @@ def test_robots_spa_fallback_is_inert_before_authorized_fetch(harness):
             get(URL, params={}, headers={"Authorization": "partners offline-fixture"}).status == 200
         )
     assert harness.context_options["java_script_enabled"] is False
+
+
+def test_official_single_collection_buy_history_accepts_trait_filters():
+    collection = "11111111-1111-4111-8111-111111111111"
+    params = {
+        "collection_id": collection,
+        "action_types": "buy",
+        "filter_by_models": "Black Swan",
+        "filter_by_backdrops": "Onyx Black",
+        "filter_by_symbols": "Star",
+    }
+    actions = "https://portal-market.com/partners/market/actions/"
+    target, headers = _preflight(actions, params, {})
+    assert target.startswith(actions + "?") and "filter_by_models=Black+Swan" in target
+    assert headers == {}
+    with pytest.raises(ValueError):
+        _preflight(actions, {**params, "ids": collection}, {})
+    with pytest.raises(ValueError):
+        _preflight(actions, {**params, "action_types": "offer"}, {})
+    with pytest.raises(ValueError):
+        _preflight("https://portal-market.com/api/market/actions/", params, {})
+    with pytest.raises(ValueError):
+        _preflight(actions, {**params, "collection_id": ""}, {})

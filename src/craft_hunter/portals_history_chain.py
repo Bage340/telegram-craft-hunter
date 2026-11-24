@@ -7,6 +7,7 @@ from .market_history import DAY, sale_identity
 
 OVERLAP = 4
 SIZE = 20
+MAX_HISTORY_OFFSET = 700
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,7 @@ class HistoryChain:
     oldest: float
     head_at: float
     next_cursor: str | None
+    head_keys: tuple[str, ...] = ()
 
 
 def check_history_page(page, started):
@@ -62,5 +64,30 @@ def extend_history(page, earlier, started):
         ):
             return None
     return HistoryChain(
-        page.keys[-OVERLAP:], page.oldest, earlier.head_at if earlier else started, page.next_cursor
+        page.keys[-OVERLAP:],
+        page.oldest,
+        earlier.head_at if earlier else started,
+        page.next_cursor,
+        earlier.head_keys if earlier else page.keys[:OVERLAP],
     )
+
+
+def refresh_history_head(page, earlier, started):
+    if (
+        page is None
+        or page.next_cursor is None
+        or earlier.oldest >= page.oldest
+        or len(earlier.head_keys) != OVERLAP
+    ):
+        return None
+    anchor = tuple(earlier.head_keys)
+    for shift in range(len(page.keys) - OVERLAP + 1):
+        if page.keys[shift : shift + OVERLAP] == anchor:
+            cursor = earlier.next_cursor
+            if cursor is not None:
+                offset = int(cursor) + shift
+                if offset > MAX_HISTORY_OFFSET:
+                    return None
+                cursor = str(offset)
+            return HistoryChain(earlier.tail, earlier.oldest, started, cursor, page.keys[:OVERLAP])
+    return None

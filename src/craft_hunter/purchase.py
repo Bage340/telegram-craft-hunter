@@ -80,10 +80,25 @@ class ExitTerms:
     bid_id: str = ""
     bid_scope: str = ""
     bid_traits_hash: str = ""
+    risk_reserve: str = "0"
+    identity_hash: str = ""
 
     @staticmethod
     def traits(quote):
         return hashlib.sha256(quote.raw_attributes.encode()).hexdigest()
+
+    @staticmethod
+    def resale_identity(quote):
+        parts = [
+            "portals-resale-v1",
+            quote.collection_id,
+            quote.native_id,
+            quote.currency,
+            quote.gift_number,
+            quote.telegram_reference,
+            ExitTerms.traits(quote),
+        ]
+        return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
     @classmethod
     def for_bid(cls, ask, bid, rate):
@@ -98,8 +113,15 @@ class ExitTerms:
         )
 
     @classmethod
-    def for_resale(cls, ask, price, rate):
-        return cls("TRADE", str(price), str(rate), cls.traits(ask))
+    def for_resale(cls, ask, price, rate, *, reserve=Decimal(0)):
+        return cls(
+            "TRADE",
+            str(price),
+            str(rate),
+            cls.traits(ask),
+            risk_reserve=str(reserve),
+            identity_hash=cls.resale_identity(ask),
+        )
 
 
 class PortalsPurchase:
@@ -111,6 +133,8 @@ class PortalsPurchase:
 
         if terms.traits_hash != terms.traits(quote):
             return ExitCheck("listing_traits_changed")
+        if terms.strategy == "TRADE" and terms.identity_hash != terms.resale_identity(quote):
+            return ExitCheck("resale_identity_changed_or_unverified")
         flag = await self.source.zero_commission(quote.collection_id)
         rate = resolve_seller_rate(fees, flag)
         if rate is None or rate != Decimal(terms.rate):
@@ -141,7 +165,9 @@ class PortalsPurchase:
             if bid.expires_at is not None:
                 valid_until = min(valid_until, bid.expires_at)
         elif terms.strategy == "TRADE":
-            reason, competition_until = await self._resale_check(quote, price, rate, now)
+            reason, competition_until = await self._resale_check(
+                quote, price, rate, Decimal(terms.risk_reserve), now
+            )
             if reason:
                 return ExitCheck(reason)
             valid_until = min(valid_until, competition_until)
@@ -149,44 +175,28 @@ class PortalsPurchase:
             return ExitCheck("exit_strategy_invalid")
         return ExitCheck(valid_until=valid_until)
 
-    async def _resale_check(self, quote, price, rate, now):
-        from .portals_exit import MAX_SNAPSHOT_AGE, entry_blocker
+    async def _resale_check(self, quote, price, rate, reserve, now):
+        from .portals_exit import entry_blocker
+        from .resale_market import competition_filters, exact_competition
 
-        traits = dict(quote.attributes)
-        required = {"model": "models", "backdrop": "backdrops", "symbol": "symbols"}
-        if set(traits) != required.keys():
+        filters = competition_filters(quote)
+        if filters is None:
             return "resale_traits_unverified", 0
-        filters = {required[name]: value for name, value in traits.items()}
         book = await self.source.scoped_asks(quote.collection_id, filters)
-        if book.status != "ok":
-            return book.reason or "resale_competition_unverified", 0
         stamp = time.time() if now is None else now
         if reason := entry_blocker(quote, stamp):
             return reason, 0
-        competitors = [
-            other
-            for other in book.quotes
-            if other.native_id != quote.native_id
-            and other.collection_id == quote.collection_id
-            and other.currency == quote.currency
-            and other.status == "active"
-            and other.side == "ask"
-            and other.single_gift is not False
-            and 0 <= stamp - other.observed_at < MAX_SNAPSHOT_AGE
-            and money(other.price, positive=True)
-            and dict(other.attributes) == traits
-        ]
-        if not any(not entry_blocker(other, stamp) for other in competitors):
-            return "resale_competition_unverified", 0
-        floor = min(competitors, key=lambda other: other.price)
-        if price > floor.price:
+        competition = exact_competition(quote, book, now=stamp)
+        if competition.reason:
+            return competition.reason, 0
+        if price > competition.floor:
             return "resale_exit_above_competition", 0
-        flow = cashflow(quote.price, price, Decimal(0), price * rate, Decimal(0))
+        flow = cashflow(quote.price, price, Decimal(0), price * rate, reserve)
         if flow is None or flow.profit <= 0:
             return "resale_no_longer_profitable", 0
-        return "", floor.observed_at + MAX_SNAPSHOT_AGE
+        return "", competition.valid_until
 
-    async def preflight(self, intent, *, now):
+    async def market_preflight(self, intent):
         if intent["currency"] != "GRAM":
             return Preflight(reason="currency_mismatch")
         detail = await self.source.detail(intent["collection"], intent["listing"])
@@ -196,7 +206,11 @@ class PortalsPurchase:
         if len(detail.quotes) != 1:
             return Preflight(reason="detail_identity_unverified")
         quote = detail.quotes[0]
-        if quote.native_id != intent["listing"] or quote.currency != intent["currency"]:
+        if (
+            quote.native_id != intent["listing"]
+            or quote.currency != intent["currency"]
+            or quote.collection_id != intent["collection"]
+        ):
             return Preflight(reason="identity_or_currency_mismatch")
         if quote.price != Decimal(intent["price"]):
             return Preflight(reason="price_changed")
@@ -212,19 +226,26 @@ class PortalsPurchase:
         # The documented direct internal-balance purchase charges just the ask.
         # No deposit, withdrawal or offer is part of this entry route.
         required = quote.price
-        balance = await self.source.balance()
-        if balance.reason or balance.currency != quote.currency or balance.available is None:
-            return Preflight(required=required, reason=balance.reason or "balance_unknown")
-        if balance.available < required:
-            return Preflight(required, balance.available, balance.frozen, "insufficient_balance")
         exit_check = ExitCheck()
         if "exit_terms" in intent.keys():
             terms = ExitTerms(*json.loads(intent["exit_terms"]))
             exit_check = await self.check_exit(quote, fees.fees, terms)
             if exit_check.reason:
                 return Preflight(reason=exit_check.reason)
+        return Preflight(required=required, valid_until=exit_check.valid_until)
+
+    async def preflight(self, intent, *, now):
+        market = await self.market_preflight(intent)
+        if market.reason:
+            return market
+        required = market.required
+        balance = await self.source.balance()
+        if balance.reason or balance.currency != intent["currency"] or balance.available is None:
+            return Preflight(required=required, reason=balance.reason or "balance_unknown")
+        if balance.available < required:
+            return Preflight(required, balance.available, balance.frozen, "insufficient_balance")
         return Preflight(
-            required, balance.available, balance.frozen, valid_until=exit_check.valid_until
+            required, balance.available, balance.frozen, valid_until=market.valid_until
         )
 
 

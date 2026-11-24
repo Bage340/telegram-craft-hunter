@@ -2,18 +2,17 @@
 
 import asyncio
 import io
-import json
 import re
 import time
 from dataclasses import replace
 from datetime import UTC, datetime
-from decimal import Decimal, DecimalException
+from decimal import Decimal
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener
 
 from .bot_api import NoRedirect
 from .markets import Quote
-from .portals_listing import PORTALS_SHARE_SOURCE, portals_share_url
+from .portals_listing import PORTALS_SHARE_SOURCE, portals_share_url, trait_rarities
 from .purchase import MAX_TTL, Audience
 from .telegram_gift_photo import PHOTO_LIMIT, VerifiedGiftPhoto, validate_photo
 
@@ -90,31 +89,24 @@ def _amount(value):
 
 def _trait_labels(quote):
     traits = dict(quote.attributes)
-    rarity = {}
-    try:
-        raw = json.loads(quote.raw_attributes, parse_float=Decimal)
-    except (TypeError, ValueError):
-        raw = None
-    if isinstance(raw, list):
-        for row in raw:
-            if not isinstance(row, dict):
-                continue
-            key, per_mille = row.get("type"), row.get("rarity_per_mille")
-            if (
-                key in ("model", "backdrop", "symbol")
-                and traits.get(key) == row.get("value")
-                and type(per_mille) in (int, Decimal)
-            ):
-                try:
-                    amount = Decimal(per_mille)
-                    if amount.is_finite() and 0 < amount <= 1000:
-                        rarity[key] = f" ({_amount((amount / 10).normalize())}%)"
-                except DecimalException:
-                    continue
+    rarity = {
+        key: f" ({_amount((amount / 10).normalize())}%)"
+        for key, amount in trait_rarities(quote).items()
+    }
     return " / ".join(
         _line(traits[key], 30) + rarity.get(key, "") if key in traits else "н/д"
         for key in ("model", "backdrop", "symbol")
     )
+
+
+def _duration(seconds):
+    if seconds is None:
+        return "н/д"
+    if seconds < 3600:
+        return f"{seconds / 60:.0f} мин"
+    if seconds < 86400:
+        return f"{seconds / 3600:.1f} ч"
+    return f"{seconds / 86400:.1f} дн"
 
 
 def card(
@@ -158,7 +150,7 @@ def card(
             sample = " (част.)" if window.coverage == "PARTIAL" else ""
             lines.append(
                 f"{days}д{sample}: {window.count} · ср. {_amount(window.mean)}"
-                f" · мед. {_amount(window.median)} {quote.currency}"
+                f" · мед. {_amount(window.median)} · конс. {_amount(window.conservative_exit)}"
             )
     month = lookup.get(30)
     if month and month.exact_number_sales:
@@ -176,14 +168,27 @@ def card(
         ]
     if valuation is not None:
         bid = valuation.terms.strategy == "BID"
-        strategy = "заявка, исполнение условно" if bid else "перепродажа, срок не известен"
+        strategy = "выход по заявке, исполнение условно" if bid else "прогноз перепродажи"
         lines += [
             f"{valuation.tier} · {strategy}",
-            f"Выход {_amount(valuation.terms.price)} {quote.currency} · "
+            f"Выход {_amount(Decimal(valuation.terms.price))} {quote.currency} · "
             f"сбор продавца {_amount(valuation.seller_fee)} · прочие 0",
         ]
+        if valuation.confidence:
+            lines.append("Доказательства: " + valuation.confidence)
         if bid:
             lines.append(f"Слотов при оценке: {valuation.bid_slots}")
+        elif (forecast := valuation.forecast) is not None:
+            lines.append(
+                f"Резерв {_amount(forecast.risk_reserve)} · "
+                f"аналогов {forecast.sample} · конкурентов {valuation.competition_count}"
+            )
+            if forecast.median_seconds is not None:
+                lines.append(
+                    f"Время у проданных ({forecast.linked_sales}): "
+                    f"мед. {_duration(forecast.median_seconds)} · "
+                    f"Q1–Q3 {_duration(forecast.low_seconds)}–{_duration(forecast.high_seconds)}"
+                )
         checked = datetime.fromtimestamp(stamp, UTC).strftime("%H:%M:%S UTC")
         lines.append(f"Последняя проверка: {checked}")
         if valuation.rarity:

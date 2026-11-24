@@ -22,6 +22,7 @@ from .instance import InstanceLock
 from .market_credentials import load_key
 from .markets import HttpResponse, MarketSnapshot, PortalsAdapter, retry_time
 from .portals_catalog import Collection
+from .portals_history_chain import MAX_HISTORY_OFFSET
 from .tonnel_market import EVENTS_URL, TonnelEventAdapter
 
 DEFAULT_COLLECTION = "6d216503-7294-4204-aece-ac11534640a4"
@@ -196,11 +197,23 @@ class PortalsSource:
         )
         ok = result.status in {"ok", "empty"}
         terminal = ok and result.rows < 20
-        follow = str(offset + 16) if ok and not terminal and offset + 16 <= 700 else None
+        follow = (
+            str(offset + 16) if ok and not terminal and offset + 16 <= MAX_HISTORY_OFFSET else None
+        )
         return Page(result, follow, terminal)
 
     def floor_page(self, collection):
         return self.page(collection, "ask")
+
+    def scoped_history(self, collection, traits):
+        return self.adapter.fetch(
+            collection,
+            "trade",
+            now=time.time(),
+            period="one_month",
+            chronological=True,
+            trade_traits=traits,
+        )
 
     def scoped_asks(self, collection, traits):
         return self.adapter.fetch(collection, "ask", now=time.time(), ask_traits=traits)
@@ -372,6 +385,9 @@ class AsyncSource:
 
     async def floor_page(self, collection):
         return await self._run("floor_page", collection)
+
+    async def scoped_history(self, collection, traits):
+        return await self._run("scoped_history", collection, traits)
 
     async def scoped_asks(self, collection, traits):
         return await self._run("scoped_asks", collection, traits)
