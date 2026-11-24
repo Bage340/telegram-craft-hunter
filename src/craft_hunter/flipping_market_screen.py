@@ -9,13 +9,15 @@ from .flipping_valuation import assess, best_paper_route, make_policy
 from .market_history import DAY
 from .markets import FeeSchedule
 from .portals_catalog import PAUSE_REASONS
-from .portals_exit import resolve_seller_rate
+from .portals_exit import entry_blocker, resolve_seller_rate
 from .portals_history_chain import (
     HistoryChain,
     check_history_page,
     extend_history,
     refresh_history_head,
 )
+from .portals_priority import listing_priority
+from .resale_evidence import independent_matches
 from .resale_market import competition_filters, exact_competition
 from .valuation import classify_number
 
@@ -52,6 +54,7 @@ class MarketScreen:
         self.by_sample = Counter()
         self.resale_evidence = Counter()
         self.history_visited = set()
+        self.focused_history = {}
         self.competition_available = True
         self.local_seconds = 0.0
 
@@ -68,7 +71,67 @@ class MarketScreen:
             if collection not in self.history_visited and listings.active_collection(collection):
                 self.sales.record_backfill_attempt(collection, time.time())
                 self.counts["independent_history_reads"] += 1
-                return await self._history(collection, deep_only=True)
+                if pause := await self._history(collection, deep_only=True):
+                    return pause
+                break
+        return await self._focused_history()
+
+    def _prioritize_history(self, ask, windows):
+        if self.listing_store is None or entry_blocker(ask, ask.observed_at):
+            return
+        week = windows[0] if windows else None
+        if independent_matches(week) >= 3 or (filters := competition_filters(ask)) is None:
+            return
+        priority = self.sample_type == "ask_priority"
+        recent = listing_priority(ask, "new")
+        floor = self.sample_type == "ask_floor"
+        if not (priority or recent or floor):
+            return
+        order = (priority, recent, floor, -ask.price, ask.observed_at)
+        key = (ask.collection_id, tuple(sorted(ask.attributes)))
+        self.focused_history[key] = max(
+            self.focused_history.get(key, (order, filters)),
+            (order, filters),
+            key=lambda row: row[0],
+        )
+
+    async def _focused_history(self):
+        if self.keep_scanning and not self.keep_scanning():
+            return ""
+        ordered = sorted(self.focused_history.items(), reverse=True, key=lambda row: row[1][0])
+        now = time.time()
+        for (collection, attributes), (_, filters) in ordered[:12]:
+            reserved = self.sales.reserve_focused_read(collection, filters, now)
+            if reserved is None:
+                break
+            if not reserved:
+                continue
+            book = await self.source.scoped_history(collection, filters)
+            pause = self._check("trade_focused", book)
+            if pause or book.status != "ok":
+                return pause
+            now = time.time()
+            matches = tuple(
+                quote
+                for quote in book.quotes
+                if quote.collection_id == collection
+                and quote.market == "portals"
+                and quote.side == "trade"
+                and quote.status == "completed"
+                and quote.unit_price_verified
+                and quote.currency == "GRAM"
+                and quote.source_at is not None
+                and now - 30 * DAY <= quote.source_at <= now
+                and tuple(sorted(quote.attributes)) == attributes
+            )
+            added = self.sales.record("portals", collection, matches, cursor=None, focused=True)
+            self.counts["focused_history_new"] += added
+            self.counts["focused_history_matches"] += len(matches)
+            self.counts["focused_history_distinct_gifts"] += len(
+                {quote.native_id for quote in matches}
+            )
+            self.counts["history_new"] += added
+            break
         return ""
 
     async def _history(self, collection, *, deep_only=False):
@@ -253,6 +316,7 @@ class MarketScreen:
         return result
 
     def _record(self, result):
+        self._prioritize_history(result.ask, result.windows)
         self.counts["assessed"] += 1
         self.by_sample[self.sample_type] += 1
         self.counts["asks_with_comparables"] += any(window.observed for window in result.windows)

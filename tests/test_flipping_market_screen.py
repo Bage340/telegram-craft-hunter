@@ -341,3 +341,89 @@ def test_unanchored_head_never_refreshes_legacy_deep_coverage(tmp_path):
             assert sales.cursor("portals", COL) == "16"
 
     asyncio.run(exercise())
+
+
+def test_focused_history_adds_matching_sales_without_changing_replay_cursor(tmp_path):
+    from craft_hunter.flipping_sources import PortalsSource
+    from craft_hunter.markets import HttpResponse, PortalsAdapter
+    from craft_hunter.portals_catalog import ListingStore
+
+    ask = Quote(
+        "portals",
+        COL,
+        "ask",
+        Decimal(7),
+        "GRAM",
+        NOW,
+        source_at=NOW - 15,
+        native_id=ASK,
+        attributes=TRAITS,
+        gift_number=4376,
+        market_floor=Decimal(7),
+        status="active",
+        unlocked=True,
+        self_owned=False,
+        single_gift=True,
+        fiat_in_progress=False,
+    )
+    matching = replace(
+        ask,
+        side="trade",
+        status="completed",
+        unit_price_verified=True,
+        source_at=NOW - 300,
+        native_id=BID,
+        event_id="exact-1",
+    )
+    irrelevant = replace(matching, event_id="other", attributes=(("model", "B"),))
+    calls = []
+
+    async def scoped_history(collection, traits):
+        calls.append((collection, traits))
+        return MarketSnapshot("portals", "ok", (matching, irrelevant), rows=2)
+
+    async def exercise():
+        source = SimpleNamespace(scoped_history=scoped_history)
+        with (
+            SaleStore(tmp_path / "sales.sqlite3") as sales,
+            ListingStore(tmp_path / "listings.sqlite3") as listings,
+        ):
+            sales.record("portals", COL, (), cursor="32")
+            screen = MarketScreen(source, sales, listing_store=listings)
+            screen._prioritize_history(ask, ())
+            assert await screen._focused_history() == ""
+            assert sales.cursor("portals", COL) == "32"
+            assert sales.coverage("portals", COL, verified=True) is None
+            assert screen.summary()["focused_history_new"] == 1
+            assert sales.verified_sample("portals", now=NOW)["verified_sales_30d"] == 1
+            second = MarketScreen(source, sales, listing_store=listings)
+            second._prioritize_history(ask, ())
+            assert await second._focused_history() == ""
+            assert len(calls) == 1
+            sales.cover_history_chain("portals", COL, NOW - 86400, NOW)
+            sales.record("portals", COL, (matching,), cursor=None, focused=True)
+            assert sales.coverage("portals", COL, verified=True) is not None
+            later_discovered = replace(matching, event_id="missing", source_at=NOW - 500)
+            assert sales.record("portals", COL, (later_discovered,), cursor=None, focused=True) == 1
+            assert sales.coverage("portals", COL, verified=True) is None
+            assert sales.cursor("portals", COL) is None
+            assert sales.verified_sample("portals", now=NOW)["verified_sales_30d"] == 2
+            traits = calls[0][1]
+            assert sales.reserve_focused_read(COL, traits, NOW + 181) is False
+            assert sales.reserve_focused_read(COL, {**traits, "symbols": "C"}, NOW + 181)
+
+    asyncio.run(exercise())
+
+    def get(url, *, params, headers):
+        assert url.endswith("/market/actions/")
+        assert params["action_types"] == "buy" and params["filter_by_models"] == "A"
+        assert params["filter_by_backdrops"] == "Black" and params["filter_by_symbols"] == "B"
+        return HttpResponse(200, {"actions": []})
+
+    adapter = PortalsAdapter(get, partner_key="fixture")
+    assert (
+        PortalsSource(adapter)
+        .scoped_history(COL, {"models": "A", "backdrops": "Black", "symbols": "B"})
+        .status
+        == "empty"
+    )

@@ -7,6 +7,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Protocol
+from uuid import UUID
 
 from .markets import HttpResponse
 
@@ -131,16 +132,8 @@ def _preflight(
         raise ValueError("Invalid read-only query parameters")
     if parsed.path.endswith("/users/wallets/") and params:
         raise ValueError("Wallet query parameters are not permitted")
-    item_parameters = {
-        "ids",
-        "tg_ids",
-        "is_owned",
-        "filter_by_models",
-        "filter_by_backdrops",
-        "filter_by_symbols",
-    }
-    if not parsed.path.endswith("/nfts/search") and item_parameters & params.keys():
-        raise ValueError("Detail parameters require NFT search")
+    if not parsed.path.endswith("/nfts/search"):
+        _validate_history_filters(parsed.path, params)
     clean_headers = {}
     for key, value in headers.items():
         if (
@@ -158,6 +151,22 @@ def _preflight(
     if len(target) > 8192:
         raise ValueError("Read-only URL exceeds the request bound")
     return target, clean_headers
+
+
+def _validate_history_filters(path, params):
+    if {"ids", "tg_ids", "is_owned"} & params.keys():
+        raise ValueError("Detail parameters require NFT search")
+    traits = {"filter_by_models", "filter_by_backdrops", "filter_by_symbols"} & params.keys()
+    if not traits:
+        return
+    if (
+        path != "/partners/market/actions/"
+        or params.get("action_types") != "buy"
+        or not params.get("collection_id")
+        or any(not params[key].strip() or "," in params[key] for key in traits)
+    ):
+        raise ValueError("Trait parameters require single-collection purchase history")
+    UUID(params["collection_id"])
 
 
 def _proxy() -> dict[str, str] | None:

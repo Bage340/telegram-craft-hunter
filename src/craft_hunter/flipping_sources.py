@@ -205,6 +205,16 @@ class PortalsSource:
     def floor_page(self, collection):
         return self.page(collection, "ask")
 
+    def scoped_history(self, collection, traits):
+        return self.adapter.fetch(
+            collection,
+            "trade",
+            now=time.time(),
+            period="one_month",
+            chronological=True,
+            trade_traits=traits,
+        )
+
     def scoped_asks(self, collection, traits):
         return self.adapter.fetch(collection, "ask", now=time.time(), ask_traits=traits)
 
@@ -375,6 +385,9 @@ class AsyncSource:
 
     async def floor_page(self, collection):
         return await self._run("floor_page", collection)
+
+    async def scoped_history(self, collection, traits):
+        return await self._run("scoped_history", collection, traits)
 
     async def scoped_asks(self, collection, traits):
         return await self._run("scoped_asks", collection, traits)

@@ -119,6 +119,9 @@ class SaleStore:
             CREATE TABLE IF NOT EXISTS sales_coverage(
                 market TEXT NOT NULL, scope TEXT NOT NULL, oldest REAL NOT NULL,
                 newest REAL NOT NULL, PRIMARY KEY(market,scope));
+            CREATE TABLE IF NOT EXISTS sales_focused_reads(
+                scope TEXT PRIMARY KEY, at REAL NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS sales_verified_coverage(
                 market TEXT NOT NULL, scope TEXT NOT NULL, oldest REAL NOT NULL,
                 newest REAL NOT NULL, PRIMARY KEY(market,scope));
@@ -169,6 +172,22 @@ class SaleStore:
                ORDER BY b.last_at NULLS FIRST,p.collection"""
         ).fetchall()
 
+    def reserve_focused_read(self, collection, traits, now):
+        scope = json.dumps((collection, traits), sort_keys=True)
+        with self.db:
+            self.db.execute("DELETE FROM sales_focused_reads WHERE at<=?", (now - DAY,))
+            recent = self.db.execute("SELECT max(at) FROM sales_focused_reads").fetchone()[0]
+            if recent is not None and recent > now - 180:
+                return None
+            prior = self.db.execute(
+                "SELECT 1 FROM sales_focused_reads WHERE scope=? AND at>?",
+                (scope, now - 1800),
+            ).fetchone()
+            if prior:
+                return False
+            self.db.execute("INSERT OR REPLACE INTO sales_focused_reads VALUES(?,?)", (scope, now))
+        return True
+
     def record_backfill_attempt(self, collection, now):
         with self.db:
             self.db.execute(
@@ -200,11 +219,18 @@ class SaleStore:
         reset_cursor=False,
         phase=None,
         chain=None,
+        focused=False,
     ):
         rows = [_encode_sale(quote) for quote in quotes]
         if any(row[0] != market or (scope != "*" and row[3] != scope) for row in rows):
             raise ValueError("Page scope mismatch")
         with self.db:
+            if focused and self._contradicts_coverage(market, scope, rows):
+                self.db.execute(
+                    "DELETE FROM sales_verified_coverage WHERE market=? AND scope=?",
+                    (market, scope),
+                )
+                reset_cursor, phase, chain = True, (0, False), {}
             before = self.db.total_changes
             self.db.executemany(
                 "INSERT INTO completed_sales VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
@@ -246,6 +272,22 @@ class SaleStore:
                     (market, scope, cursor),
                 )
         return added
+
+    def _contradicts_coverage(self, market, scope, rows):
+        proof = self.coverage(market, scope, verified=True)
+        if proof is None:
+            return False
+        oldest, newest = proof
+        for row in rows:
+            if not row[10] or not oldest <= row[6] <= newest:
+                continue
+            prior = self.db.execute(
+                "SELECT 1 FROM completed_sales WHERE market=? AND event_id=? AND unit_verified=1",
+                (market, row[1]),
+            ).fetchone()
+            if prior is None:
+                return True
+        return False
 
     def cover(self, market, scope, oldest, newest):
         if not (math.isfinite(oldest) and math.isfinite(newest) and oldest <= newest):

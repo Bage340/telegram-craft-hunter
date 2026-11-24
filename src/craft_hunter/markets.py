@@ -201,6 +201,7 @@ class PortalsAdapter:
         bid_scope: str | None = None,
         book_limit: int = 20,
         ask_traits: Mapping[str, str] | None = None,
+        trade_traits: Mapping[str, str] | None = None,
         newest: bool = False,
         chronological: bool = False,
     ) -> MarketSnapshot:
@@ -208,13 +209,19 @@ class PortalsAdapter:
             raise ValueError("Invalid book scope")
         if type(book_limit) is not int or not 1 <= book_limit <= 100:
             raise ValueError("Invalid collection book limit")
-        if ask_traits and (
-            side != "ask"
+        traits = ask_traits or trade_traits
+        if traits and (
+            (ask_traits and side != "ask")
+            or (trade_traits and (side != "trade" or not self.requires_key))
+            or collection_id is None
             or listing_id is not None
-            or set(ask_traits) - {"models", "backdrops", "symbols"}
-            or any(not isinstance(t, str) or not t.strip() or "," in t for t in ask_traits.values())
+            or set(traits) - {"models", "backdrops", "symbols"}
+            or any(
+                not isinstance(value, str) or not value.strip() or "," in value
+                for value in traits.values()
+            )
         ):
-            raise ValueError("Invalid listing trait filter")
+            raise ValueError("Invalid trait filter")
         if self.requires_key and not self._key:
             return MarketSnapshot(self.market, "unavailable", reason="auth_required")
         if collection_id is None:
@@ -249,8 +256,6 @@ class PortalsAdapter:
             params.update(status="listed", sort_by=ordering, offset=str(offset))
             if listing_id is not None:
                 params.update(ids=listing_id, limit="1")
-            if ask_traits:
-                params.update({f"filter_by_{name}": value for name, value in ask_traits.items()})
         elif side == "trade":
             # The live API accepts the filter alias 'buy', while returned completed
             # events are named 'purchase'. A requested period was not validated live.
@@ -267,6 +272,8 @@ class PortalsAdapter:
                 params["scope"] = bid_scope
         else:
             raise ValueError("Unsupported quote side")
+        if traits:
+            params.update({f"filter_by_{name}": value for name, value in traits.items()})
         try:
             response = self.read(paths[side], params)
         except (OSError, TimeoutError):
