@@ -353,7 +353,7 @@ class ForumRouter:
             raise ForumError("verified_topic_required")
         return row["thread_id"]
 
-    async def send_photo(self, caption, photo, markup, dedupe_key):
+    async def send_photo(self, caption, photo, markup, dedupe_key, *, guard=None):
         if (
             not isinstance(caption, str)
             or not caption.strip()
@@ -362,7 +362,9 @@ class ForumRouter:
             or not photo
         ):
             raise ForumError("invalid_photo_card")
-        return await self._send("flipping", caption, dedupe_key, photo=photo, markup=markup)
+        return await self._send(
+            "flipping", caption, dedupe_key, photo=photo, markup=markup, dispatch_guard=guard
+        )
 
     def _craft_allowed(self, craft):
         return (
@@ -398,6 +400,7 @@ class ForumRouter:
         diagnostic=False,
         photo=None,
         markup=None,
+        dispatch_guard=None,
     ) -> DeliveryResult:
         row = self._topic(purpose)
         if row is None or row["status"] != "ready":
@@ -414,6 +417,8 @@ class ForumRouter:
         if existing:
             return existing
         await self.verify_destination()
+        if dispatch_guard is not None and not dispatch_guard():
+            return DeliveryResult("paused", error="flipping_paused_before_dispatch")
         if purpose == "craft" and not diagnostic and not self._craft_allowed(craft):
             raise ForumError("craft_ineligible")
         with self.store.db:
@@ -432,17 +437,31 @@ class ForumRouter:
         if claim.rowcount != 1:
             return self._existing_delivery(dedupe_key, purpose, content_hash)
         guard = (
-            (lambda: self._craft_allowed(craft)) if purpose == "craft" and not diagnostic else None
+            (lambda: self._craft_allowed(craft))
+            if purpose == "craft" and not diagnostic
+            else dispatch_guard
         )
         delivery = await self._send_claimed(
             row["thread_id"], text, guard=guard, photo=photo, markup=markup
         )
         with self.store.db:
-            self.store.db.execute(
-                "UPDATE forum_notifications SET status=?,message_id=?,error=? "
-                "WHERE chat_id=? AND dedupe_key=?",
-                (delivery.status, delivery.message_id, delivery.error, self.chat_id, dedupe_key),
-            )
+            if delivery.error == "flipping_paused_before_dispatch":
+                self.store.db.execute(
+                    "DELETE FROM forum_notifications WHERE chat_id=? AND dedupe_key=?",
+                    (self.chat_id, dedupe_key),
+                )
+            else:
+                self.store.db.execute(
+                    "UPDATE forum_notifications SET status=?,message_id=?,error=? "
+                    "WHERE chat_id=? AND dedupe_key=?",
+                    (
+                        delivery.status,
+                        delivery.message_id,
+                        delivery.error,
+                        self.chat_id,
+                        dedupe_key,
+                    ),
+                )
         return delivery
 
     async def _send_claimed(
@@ -465,14 +484,14 @@ class ForumRouter:
                 parameters.pop("text")
                 parameters.pop("link_preview_options")
                 parameters.update(caption=text, photo=photo, reply_markup=markup)
-                response = await self.transport.call("sendPhoto", parameters)
-            elif guard is None:
-                response = await self.transport.call("sendMessage", parameters)
+            method = "sendPhoto" if photo is not None else "sendMessage"
+            if guard is None:
+                response = await self.transport.call(method, parameters)
             else:
                 dispatch = getattr(self.transport, "call_guarded", None)
                 if not callable(dispatch):
                     return DeliveryResult("failed", error="guarded_dispatch_required")
-                response = await dispatch("sendMessage", parameters, guard)
+                response = await dispatch(method, parameters, guard)
             result, status = self._result(response)
             if result and (
                 type(result.get("message_id")) is int
@@ -484,6 +503,8 @@ class ForumRouter:
             ):
                 return DeliveryResult("sent", result["message_id"])
         except DispatchGuardRejected:
+            if photo is not None:
+                return DeliveryResult("paused", error="flipping_paused_before_dispatch")
             return DeliveryResult("failed", error="craft_ineligible_before_dispatch")
         except Exception:
             status = "uncertain"

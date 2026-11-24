@@ -1,0 +1,144 @@
+import asyncio
+from dataclasses import replace
+from decimal import Decimal
+from uuid import UUID
+
+from craft_hunter.flipping_sources import Page, PortalsSource
+from craft_hunter.markets import HttpResponse, MarketSnapshot, PortalsAdapter, Quote
+from craft_hunter.portals_catalog import Collection, ListingStore, scan_catalog
+
+A, B = (str(UUID(int=i)) for i in (1, 2))
+
+
+def collection(key, volume):
+    return Collection(key, key, Decimal(volume), False)
+
+
+def ask(key, native, price="5", observed=1000):
+    return Quote("portals", key, "ask", Decimal(price), "GRAM", observed, native_id=native)
+
+
+class Source:
+    def __init__(self):
+        self.calls = []
+        self.pages = {}
+
+    async def collections(self):
+        self.calls.append("catalog")
+        return "ok", (collection(A, 5), collection(B, 10))
+
+    async def listing_page(self, key, offset):
+        self.calls.append((key, offset))
+        return self.pages.get((key, offset), Page(MarketSnapshot("portals", "empty"), None, True))
+
+
+def response(*quotes, next_cursor=None):
+    return Page(
+        MarketSnapshot("portals", "ok", quotes, rows=len(quotes)),
+        next_cursor,
+        next_cursor is None,
+    )
+
+
+def test_bounded_catalog_resume_priority_dedup_and_price_changes(tmp_path):
+    async def exercise():
+        path = tmp_path / "listings.sqlite3"
+        source = Source()
+        original = ask(B, "first")
+        source.pages = {
+            (B, None): response(original, next_cursor="20"),
+            (B, "20"): response(original, ask(B, "second")),
+            (A, None): response(ask(A, "third")),
+        }
+        with ListingStore(path) as store:
+            report = await scan_catalog(source, store, page_budget=1, clock=lambda: 1000)
+        assert source.calls == ["catalog", (B, None)]
+        assert report["available_collections"] == 2
+        assert report["new_listings"] == 1
+
+        with ListingStore(path) as store:
+            report = await scan_catalog(source, store, page_budget=2, clock=lambda: 1030)
+            assert source.calls[-2:] == [(A, None), (B, "20")]
+            assert source.calls.count("catalog") == 1
+            assert report["new_listings"] == 2
+            assert report["unchanged_listings"] == 1
+            assert report["tracked_listings"] == 3
+            assert report["fresh_listings"] == 3
+            source.pages[(B, None)] = response(
+                replace(original, price=Decimal("4"), observed_at=1600)
+            )
+            report = await scan_catalog(source, store, page_budget=2, clock=lambda: 1600)
+            assert report["price_changes"] == 1
+            assert report["fresh_listings"] == 1
+            assert store.db.execute(
+                "SELECT kind, count(*) FROM listing_events GROUP BY kind ORDER BY kind"
+            ).fetchall() == [("new", 3), ("price_changed", 1)]
+
+    asyncio.run(exercise())
+
+
+def test_rate_limit_retains_checkpoint_and_stops_dispatch(tmp_path):
+    async def exercise():
+        source = Source()
+        source.pages[(B, None)] = response(ask(B, "first"), next_cursor="20")
+        source.pages[(B, "20")] = Page(
+            MarketSnapshot("portals", "unavailable", reason="rate_limited", retry_at=1200),
+            None,
+            False,
+        )
+        with ListingStore(tmp_path / "listings.sqlite3") as store:
+            await scan_catalog(source, store, page_budget=2, clock=lambda: 1000)
+            report = await scan_catalog(source, store, page_budget=3, clock=lambda: 1030)
+            assert report["reason"] == "rate_limited"
+            assert source.calls[-1] == (B, "20")
+            await scan_catalog(source, store, clock=lambda: 1100)
+            assert source.calls.count((B, "20")) == 1
+            source.pages[(B, "20")] = response(ask(B, "second", observed=1200))
+            await scan_catalog(source, store, clock=lambda: 1200)
+            assert source.calls.count((B, "20")) == 2
+
+    asyncio.run(exercise())
+
+
+def test_collection_catalog_and_newest_page_use_official_get():
+    queries = []
+
+    def get(url, *, params, headers):
+        queries.append((url, params))
+        if url.endswith("/collections/preview"):
+            return HttpResponse(
+                200, {"collections": [{"id": A, "name": "Gift", "day_volume": "12.01"}]}
+            )
+        return HttpResponse(200, {"results": []})
+
+    source = PortalsSource(PortalsAdapter(get, partner_key="test"))
+    assert source.collections() == ("ok", (Collection(A, "Gift", Decimal("12.01"), None),))
+    assert source.listing_page(A, "20").terminal
+    assert queries[-1][1] == {
+        "collection_id": A,
+        "limit": "20",
+        "status": "listed",
+        "sort_by": "listed_at desc",
+        "offset": "20",
+    }
+
+
+def test_slow_rotation_cannot_starve_saved_deep_page(tmp_path):
+    async def exercise():
+        source = Source()
+        source.pages[(B, None)] = response(ask(B, "first"), next_cursor="16")
+        with ListingStore(tmp_path / "listings.sqlite3") as store:
+            await scan_catalog(source, store, page_budget=2, clock=lambda: 1000)
+            await scan_catalog(source, store, page_budget=2, clock=lambda: 2000)
+            assert source.calls[-2:] == [(B, "16"), (A, None)]
+
+    asyncio.run(exercise())
+
+
+def test_fee_cache_retains_exact_rate_only_inside_ttl(tmp_path):
+    with ListingStore(tmp_path / "listings.sqlite3") as store:
+        assert store.cached_fee(1000) is None
+        store.save_fee(1000, Decimal("0.020019"))
+        assert store.cached_fee(1100) == Decimal("0.020019")
+        assert store.cached_fee(999) is None
+        assert store.cached_fee(1601) is None

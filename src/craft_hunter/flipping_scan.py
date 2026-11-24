@@ -7,12 +7,16 @@ import time
 from collections import Counter
 from datetime import UTC, datetime
 
-from .flipping_sources import DEFAULT_COLLECTION, sources
+from .flipping_market_screen import MarketScreen
+from .flipping_sources import sources
 from .instance import InstanceLock
 from .market_binding import scope_matches
 from .market_history import SaleStore
+from .mrkt_sale_posts import MRKT_REPORTED_SALES
 from .paths import project_root
+from .portals_catalog import ListingStore, scan_catalog
 from .portals_exit import exit_summary, match_exit, resolve_seller_rate
+from .tonnel_announcements import TONNEL_ANNOUNCEMENTS
 from .vault import restrict_directory
 
 
@@ -24,7 +28,7 @@ def _stamp(value):
     return datetime.fromtimestamp(value, UTC).isoformat() if value is not None else None
 
 
-async def collect_tonnel(source, store, page_budget):
+async def collect_tonnel(source, store, page_budget, *, keep_scanning=None):
     market, scope = "tonnel", "*"
     started = time.time()
     gate = store.access_gate(market, started)
@@ -38,6 +42,9 @@ async def collect_tonnel(source, store, page_budget):
     for index in range(page_budget):
         if index:
             await asyncio.sleep(1.1)
+        if keep_scanning and not keep_scanning():
+            reason = "paused"
+            break
         page = await source.page(scope, "trade", cursor)
         counts["pages"] += 1
         if not _successful(page):
@@ -245,27 +252,84 @@ async def collect_portals(source, store, collection, page_budget, *, acceptance=
     return report, next(iter(asks.values()), None)
 
 
-async def run(folder, *, markets, collection, tonnel_pages, portals_pages, acceptance=False):
+async def run(
+    folder,
+    *,
+    markets,
+    collection,
+    tonnel_pages,
+    portals_pages,
+    acceptance=False,
+    listings_only=False,
+    policy=None,
+    notify=None,
+    keep_scanning=None,
+    filters=None,
+    enabled_tiers=None,
+):
     active = sources(folder, enabled=markets)
     reports = {}
     try:
         with SaleStore(folder / "v15-sales.sqlite3") as store:
-            if "tonnel" in active:
-                reports["tonnel"] = await collect_tonnel(active["tonnel"], store, tonnel_pages)
-            if "portals" in active:
+            if "tonnel" in active and (not keep_scanning or keep_scanning()):
                 try:
-                    reports["portals"], _ = await collect_portals(
-                        active["portals"],
-                        store,
-                        collection,
-                        portals_pages,
-                        acceptance=acceptance,
+                    reports["tonnel"] = await collect_tonnel(
+                        active["tonnel"], store, tonnel_pages, keep_scanning=keep_scanning
                     )
+                    if not keep_scanning or keep_scanning():
+                        reports["tonnel"]["public_posts"] = await TONNEL_ANNOUNCEMENTS.collect(
+                            folder
+                        )
+                except (OSError, ValueError, KeyError) as exc:
+                    reports["tonnel"] = {"status": "HISTORY_ONLY", "reason": type(exc).__name__}
+            if "portals" in active and (not keep_scanning or keep_scanning()):
+                try:
+                    if collection is None:
+                        with ListingStore(folder / "v15-listings.sqlite3") as listings:
+                            screen = (
+                                None
+                                if listings_only
+                                else MarketScreen(
+                                    active["portals"],
+                                    store,
+                                    policy=policy,
+                                    notify=notify,
+                                    keep_scanning=keep_scanning,
+                                    filters=filters,
+                                    enabled_tiers=enabled_tiers,
+                                    listing_store=listings,
+                                )
+                            )
+                            report = await scan_catalog(
+                                active["portals"],
+                                listings,
+                                page_budget=portals_pages,
+                                screen=screen,
+                                keep_scanning=keep_scanning,
+                            )
+                            if screen is not None:
+                                report["valuation"] = screen.summary()
+                            reports["portals"] = report
+                    else:
+                        reports["portals"], _ = await collect_portals(
+                            active["portals"],
+                            store,
+                            collection,
+                            portals_pages,
+                            acceptance=acceptance,
+                        )
                 except (OSError, KeyError, ValueError) as exc:
                     reports["portals"] = {"status": "unavailable", "reason": type(exc).__name__}
-            if "mrkt" in active:
+            if "mrkt" in active and (not keep_scanning or keep_scanning()):
                 result = await active["mrkt"].page(collection, "ask")
                 reports["mrkt"] = {"status": "ACCESS_BLOCKED", "reason": result.snapshot.reason}
+                try:
+                    reports["mrkt"]["public_posts"] = await MRKT_REPORTED_SALES.collect(folder)
+                except (OSError, ValueError) as exc:
+                    reports["mrkt"]["public_posts"] = {
+                        "status": "unavailable",
+                        "reason": type(exc).__name__,
+                    }
     finally:
         await asyncio.gather(*(source.close() for source in active.values()))
     return reports
@@ -274,9 +338,10 @@ async def run(folder, *, markets, collection, tonnel_pages, portals_pages, accep
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--market", action="append", choices=("portals", "tonnel", "mrkt"))
-    parser.add_argument("--collection", default=DEFAULT_COLLECTION)
+    parser.add_argument("--collection", help="Run the focused Portals acceptance probe")
+    parser.add_argument("--listings-only", action="store_true", help="Skip valuation and history")
     parser.add_argument("--tonnel-pages", type=int, choices=range(1, 21), default=20)
-    parser.add_argument("--portals-pages", type=int, choices=range(1, 6), default=2)
+    parser.add_argument("--portals-pages", type=int, choices=range(1, 21), default=4)
     args = parser.parse_args()
     folder = project_root() / "data" / "secure-market"
     restrict_directory(folder)
@@ -289,11 +354,13 @@ def main():
                 tonnel_pages=args.tonnel_pages,
                 portals_pages=args.portals_pages,
                 acceptance=True,
+                listings_only=args.listings_only,
             )
         )
     report = {"at": _stamp(time.time()), "market_financial_writes": 0, "markets": result}
     payload = json.dumps(report, ensure_ascii=False, indent=2)
-    (folder / "v15-scan-result.json").write_text(payload, encoding="utf-8")
+    report_name = "v15-scan-result.json" if args.collection else "flipping-mvp-scan-result.json"
+    (folder / report_name).write_text(payload, encoding="utf-8")
     print(payload)
 
 

@@ -5,6 +5,7 @@ import io
 import re
 import time
 from dataclasses import replace
+from datetime import UTC, datetime
 from decimal import Decimal
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener
@@ -49,7 +50,7 @@ def verified_photo(quote):
     return validate_photo(data, content_type)
 
 
-def _exact_link(quote):
+def exact_link(quote):
     if quote.market == "portals" and quote.exact_url_source == PORTALS_SHARE_SOURCE:
         expected = portals_share_url(quote.native_id)
         if quote.side == "ask" and expected and quote.exact_url == expected:
@@ -86,8 +87,18 @@ def _amount(value):
     return str(value) if len(str(value)) <= 20 else f"{value:.6g}"
 
 
-def card(quote, windows, key, *, demo=False, economics=None, now=None, listing_review=False):
-    exact = _exact_link(quote) if listing_review or not demo else None
+def card(
+    quote,
+    windows,
+    key,
+    *,
+    demo=False,
+    economics=None,
+    now=None,
+    listing_review=False,
+    valuation=None,
+):
+    exact = exact_link(quote) if listing_review or not demo else None
     # Plain text avoids entity injections from remote trait names.
     stamp = time.time() if now is None else now
     display = quote.gift_name or quote.telegram_reference or "Подарок"
@@ -114,7 +125,11 @@ def card(quote, windows, key, *, demo=False, economics=None, now=None, listing_r
             )
             lines.append(f"{days}д: {coverage}")
         else:
-            lines.append(f"{days}д: {window.count} · ср. {_amount(window.mean)} {quote.currency}")
+            sample = " (част.)" if window.coverage == "PARTIAL" else ""
+            lines.append(
+                f"{days}д{sample}: {window.count} · ср. {_amount(window.mean)}"
+                f" · мед. {_amount(window.median)} {quote.currency}"
+            )
     if economics is None:
         lines += ["Выход, комиссии, прибыль, ROI и окуп: н/д"]
     else:
@@ -124,6 +139,20 @@ def card(quote, windows, key, *, demo=False, economics=None, now=None, listing_r
             f"Прибыль {_amount(economics.profit)} {quote.currency} · ROI {economics.roi:.2f}% "
             f"· окуп {economics.payback:.2f}%",
         ]
+    if valuation is not None:
+        bid = valuation.terms.strategy == "BID"
+        strategy = "заявка, исполнение условно" if bid else "перепродажа, срок не известен"
+        lines += [
+            f"{valuation.tier} · {strategy}",
+            f"Выход {_amount(valuation.terms.price)} {quote.currency} · "
+            f"сбор продавца {_amount(valuation.seller_fee)} · прочие 0",
+        ]
+        if bid:
+            lines.append(f"Слотов при оценке: {valuation.bid_slots}")
+        checked = datetime.fromtimestamp(stamp, UTC).strftime("%H:%M:%S UTC")
+        lines.append(f"Последняя проверка: {checked}")
+        if valuation.rarity:
+            lines.append("Признаки: " + " / ".join(valuation.rarity))
     if listing_review or not demo:
         lines.append(f"Котировка: {max(0, int(stamp - quote.observed_at))} с назад")
     if not exact:
@@ -151,6 +180,14 @@ def card(quote, windows, key, *, demo=False, economics=None, now=None, listing_r
     return caption, markup
 
 
+def card_delivery(router, dedupe_key):
+    return router.store.db.execute(
+        "SELECT status,message_id,thread_id FROM forum_notifications "
+        "WHERE chat_id=? AND dedupe_key=? AND purpose='flipping'",
+        (router.chat_id, dedupe_key),
+    ).fetchone()
+
+
 async def deliver(
     router,
     coordinator,
@@ -163,25 +200,33 @@ async def deliver(
     placeholder=False,
     listing_review=False,
     gift_photo=None,
+    fallback_photo=None,
+    valuation=None,
+    verify=None,
+    dispatch_guard=None,
 ):
-    if listing_review and (placeholder or quote.market != "portals" or _exact_link(quote) is None):
+    if listing_review and (placeholder or quote.market != "portals" or exact_link(quote) is None):
         raise ValueError("Verified Portals listing review required")
     if placeholder and not demo:
         raise ValueError("Placeholder cards are diagnostic only")
     thread_id = router.flipping_thread()
     audience = Audience(router.owner_user_id, router.bot_user_id, router.chat_id, thread_id, 0)
-    existing = router.store.db.execute(
-        "SELECT status,message_id FROM forum_notifications "
-        "WHERE chat_id=? AND dedupe_key=? AND thread_id=? AND purpose='flipping'",
-        (audience.chat, dedupe_key, audience.thread),
-    ).fetchone()
+    existing = card_delivery(router, dedupe_key)
     key = coordinator.delivery_intent(audience.chat, dedupe_key)
     if existing:
-        if key and existing[0] == "sent":
+        if key and existing[0] == "sent" and existing[2] == audience.thread:
             coordinator.bind_message(key, replace(audience, message=existing[1]))
         return {"status": existing[0], "message_id": existing[1], "deduplicated": True}
-    if key:
+    if key and not (dispatch_guard is not None and coordinator.abandon_unclaimed(key)):
         return {"status": "uncertain", "message_id": None, "deduplicated": True}
+    photo = None
+    if gift_photo is None and not placeholder:
+        try:
+            photo = await asyncio.to_thread(verified_photo, quote)
+        except (OSError, ValueError):
+            if fallback_photo is None:
+                raise
+            gift_photo = await fallback_photo(quote)
     if gift_photo is not None:
         if (
             not isinstance(gift_photo, VerifiedGiftPhoto)
@@ -192,10 +237,15 @@ async def deliver(
         photo = validate_photo(gift_photo.data)
     elif placeholder:
         photo = _diagnostic_placeholder()
-    else:
-        photo = await asyncio.to_thread(verified_photo, quote)
-    if not (demo or listing_review) and (_exact_link(quote) is None or economics is None):
+    if photo is None:
+        raise ValueError("No verified listing photo")
+    if not (demo or listing_review) and (exact_link(quote) is None or economics is None):
         raise ValueError("Real opportunity requires verified route and exact lot")
+    if verify is not None and not await verify():
+        return {"status": "stale", "message_id": None}
+    if coordinator.stopped and valuation is not None:
+        return {"status": "paused", "message_id": None}
+    expires_at = time.time() + (120 if valuation else MAX_TTL)
     key = coordinator.create(
         quote.market,
         quote.collection_id,
@@ -204,10 +254,11 @@ async def deliver(
         quote.price,
         quote.price if demo or listing_review else economics.buy_all_in,
         audience,
-        expires_at=time.time() + MAX_TTL,
+        expires_at=expires_at,
         demo=demo,
         delivery_key=dedupe_key,
-        exact_url=_exact_link(quote)
+        exit_terms=valuation.terms if valuation else None,
+        exact_url=exact_link(quote)
         if quote.market == "portals" and (listing_review or not demo)
         else None,
     )
@@ -218,10 +269,22 @@ async def deliver(
         demo=demo,
         economics=economics,
         listing_review=listing_review,
+        valuation=valuation,
     )
     if placeholder:
         caption += "\nФОТО НЕ ПОЛУЧЕНО · нейтральная заглушка."
-    result = await router.send_photo(caption, photo, markup, dedupe_key)
+    if dispatch_guard is None:
+        result = await router.send_photo(caption, photo, markup, dedupe_key)
+    else:
+
+        def guard():
+            return dispatch_guard() and time.time() < expires_at
+
+        try:
+            result = await router.send_photo(caption, photo, markup, dedupe_key, guard=guard)
+        finally:
+            if card_delivery(router, dedupe_key) is None:
+                coordinator.abandon_unclaimed(key)
     bound = result.status == "sent" and coordinator.bind_message(
         key, replace(audience, message=result.message_id)
     )

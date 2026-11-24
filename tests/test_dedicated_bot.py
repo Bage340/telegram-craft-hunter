@@ -142,3 +142,42 @@ def test_guard_is_rechecked_inside_worker_before_http_dispatch(tmp_path, monkeyp
             asyncio.run(transport.call_guarded("sendMessage", {"chat_id": 11}, guard))
     assert guard_times == [29.5, 30.5]
     assert dispatched == []
+
+
+def test_long_getupdates_does_not_block_guarded_delivery(tmp_path, monkeypatch):
+    import threading
+
+    from craft_hunter.dedicated_bot import BotIdentity, DedicatedBotTransport
+    from craft_hunter.storage import Store
+
+    started, finish = threading.Event(), threading.Event()
+    calls = []
+
+    def request(method, parameters):
+        calls.append(method)
+        if method == "getUpdates":
+            started.set()
+            assert finish.wait(4)
+        return {"ok": True, "result": []}
+
+    async def run():
+        with Store(tmp_path / "db") as store:
+            transport = DedicatedBotTransport(
+                BotIdentity("Craft_Hunter_bot", "22:" + "x" * 30, 11), store
+            )
+            transport.verified = True
+            monkeypatch.setattr(transport, "_request", request)
+            listening = asyncio.create_task(transport.call("getUpdates", {"timeout": 30}))
+            try:
+                assert await asyncio.to_thread(started.wait, 1)
+                await asyncio.wait_for(
+                    transport.call_guarded("sendMessage", {"chat_id": 11}, lambda: True),
+                    timeout=2.5,
+                )
+                assert not listening.done()
+                assert calls == ["getUpdates", "sendMessage"]
+            finally:
+                finish.set()
+                await listening
+
+    asyncio.run(run())

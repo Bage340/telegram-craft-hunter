@@ -32,15 +32,23 @@ class _Posts(HTMLParser):
                 )
                 if match:
                     self.depth = 1
-                    self.current = {"post_id": int(match[1]), "text": [], "slugs": [], "date": None}
+                    self.current = {
+                        "post_id": int(match[1]),
+                        "text": [],
+                        "slugs": [],
+                        "date": None,
+                        "links": [],
+                    }
             if self.depth and "tgme_widget_message_text" in classes:
                 self.text_depth = self.depth
         if not self.current:
             return
         if tag == "a":
             self.date_link = "tgme_widget_message_date" in classes
-            if self.text_depth and (slug := _slug(attrs.get("href", ""))):
-                self.current["slugs"].append(slug)
+            if self.text_depth and isinstance(href := attrs.get("href"), str):
+                self.current["links"].append(href)
+                if slug := _slug(href):
+                    self.current["slugs"].append(slug)
         elif tag == "time" and self.date_link:
             self.current["date"] = attrs.get("datetime")
         elif tag == "br" and self.text_depth:
@@ -62,7 +70,7 @@ class _Posts(HTMLParser):
                 self.current = None
 
 
-def parse_claims(html, *, channel, observed_at):
+def parse_public_posts(html, channel):
     if (
         not isinstance(channel, str)
         or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,31}", channel)
@@ -70,11 +78,15 @@ def parse_claims(html, *, channel, observed_at):
         or len(html) > 1_000_000
     ):
         raise ValueError("Bounded explicit public channel HTML required")
-    observed_at = _epoch(observed_at)
     parser = _Posts(channel)
     parser.feed(html)
+    return parser.posts[:100]
+
+
+def parse_claims(html, *, channel, observed_at):
+    observed_at = _epoch(observed_at)
     rows, seen = [], set()
-    for post in parser.posts[:100]:
+    for post in parse_public_posts(html, channel):
         text = "".join(post["text"])
         craft = bool(re.search(r"\bGift crafted:\s*", text))
         burn = bool(re.search(r"\bGifts? burned:\s*", text))
@@ -115,9 +127,8 @@ def parse_claims(html, *, channel, observed_at):
     return rows
 
 
-def fetch_claims(channel):
-    # Validate without making any request; read only the public, unauthenticated page.
-    parse_claims("", channel=channel, observed_at=0)
+def fetch_public_channel(channel):
+    parse_public_posts("", channel)
     url = f"https://t.me/s/{channel}"
     request = urllib.request.Request(url, headers={"User-Agent": "CraftHunterResearch/0.1"})
     started = time.monotonic()
@@ -127,10 +138,14 @@ def fetch_claims(channel):
         body = response.read(1_000_001)
         if len(body) > 1_000_000:
             raise ValueError("Public channel response too large")
-    observed = time.time()
+    return body.decode("utf-8"), time.time(), time.monotonic() - started
+
+
+def fetch_claims(channel):
+    body, observed, duration = fetch_public_channel(channel)
     return {
         "status": 200,
         "observed_at": observed,
-        "http_seconds": time.monotonic() - started,
-        "claims": parse_claims(body.decode("utf-8"), channel=channel, observed_at=observed),
+        "http_seconds": duration,
+        "claims": parse_claims(body, channel=channel, observed_at=observed),
     }

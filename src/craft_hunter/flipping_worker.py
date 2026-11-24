@@ -3,13 +3,17 @@
 import asyncio
 import json
 import time
+from datetime import UTC, datetime
+from decimal import Decimal
+from threading import Event
 
+from .flipping_options import DEFAULT_OPTIONS, PROFIT_PRESETS, ROI_PRESETS, matches, modify
 from .flipping_scan import run
-from .flipping_sources import DEFAULT_COLLECTION, MRKT, PORTALS, TONNEL
+from .flipping_sources import MRKT, PORTALS, TONNEL
+from .flipping_valuation import make_policy
 from .instance import InstanceBusy, InstanceLock
 from .vault import restrict_directory
 
-DEFAULT = {"enabled": False, "portals": True, "tonnel": True, "mrkt": True}
 MARKETS = (PORTALS, TONNEL, MRKT)
 
 
@@ -17,6 +21,8 @@ class FlippingWorker:
     def __init__(self, store, folder, purchase):
         self.store, self.folder, self.purchase = store, folder, purchase
         self.changed = asyncio.Event()
+        self.publisher = None
+        self.dispatch_cancellation = Event()
         restrict_directory(folder)
         store.db.execute("""
             CREATE TABLE IF NOT EXISTS flipping_settings(
@@ -24,38 +30,43 @@ class FlippingWorker:
         """)
         with store.db:
             store.db.execute(
-                "INSERT OR IGNORE INTO flipping_settings VALUES(1,1,?)", (json.dumps(DEFAULT),)
+                "INSERT OR IGNORE INTO flipping_settings VALUES(1,1,?)",
+                (json.dumps(DEFAULT_OPTIONS),),
             )
 
     def settings(self):
         row = self.store.db.execute(
             "SELECT version,payload FROM flipping_settings WHERE id=1"
         ).fetchone()
-        return row[0], json.loads(row[1])
+        return row[0], {**DEFAULT_OPTIONS, **json.loads(row[1])}
 
     def update(self, version, action):
         current, config = self.settings()
-        if current != version or action not in DEFAULT.keys() | {"stop", "resume"}:
+        edited = modify(config, action) if current == version else None
+        if edited is None:
             return False
         if action == "stop":
+            self.dispatch_cancellation.set()
             self.purchase.emergency_stop(True)
-            self.changed.set()
+            edited = {**edited, "enabled": False}
         with self.store.db:
-            if action in DEFAULT:
-                config[action] = not config[action]
             changed = self.store.db.execute(
                 "UPDATE flipping_settings SET version=version+1,payload=? WHERE id=1 AND version=?",
-                (json.dumps(config), version),
+                (json.dumps(edited), version),
             ).rowcount
         if not changed:
             return False
+        self.dispatch_cancellation.set()
         if action == "resume":
             self.purchase.emergency_stop(False)
         self.changed.set()
         return True
 
     def _health(self, status, **extra):
-        self.store.set_state("flipping_health", {"status": status, "at": time.time(), **extra})
+        data = {"status": status, **extra}
+        previous = self.store.get_state("flipping_health", {})
+        if data != {key: value for key, value in previous.items() if key != "at"}:
+            self.store.set_state("flipping_health", {**data, "at": time.time()})
 
     def panel(self):
         version, settings = self.settings()
@@ -69,6 +80,20 @@ class FlippingWorker:
             f"Журнал: {real} PAPER / {demo} DEMO · "
             f"аварийная пауза: {'да' if self.purchase.stopped else 'нет'}",
         ]
+        lines.append(
+            f"От {settings['profit']} GRAM · ROI от {settings['roi']}% · "
+            f"{' / '.join(settings['tiers']) or 'тиры выключены'}"
+        )
+        filters = " · ".join(
+            f"{name} {', '.join(settings[key])[:100] or 'все'}"
+            for key, name in (("collections", "Коллекции"), ("rarity", "Признаки"))
+        )
+        lines.append(filters)
+        lines.append("Фильтры: /flip_collections и /flip_rarity · через |, сброс *")
+        for at, market, currency, amount, demo in self.purchase.recent():
+            stamp = datetime.fromtimestamp(at, UTC).strftime("%d.%m %H:%M UTC")
+            mode = "DEMO" if demo else "PAPER"
+            lines.append(f"{stamp} · {mode} {market} {amount} {currency}")
         market_buttons = []
         for caps in MARKETS:
             market = caps.market
@@ -84,6 +109,34 @@ class FlippingWorker:
                 f"{market.upper()}: {caps.status if enabled else 'OFF'} · {reason}"
                 + (f" · {int(time.time() - age)} с назад" if last and age else "")
             )
+            if market == "portals" and "available_collections" in last:
+                lines.append(
+                    f"Коллекции {last['checked_collections']}/{last['available_collections']}"
+                    f" · лоты {last['tracked_listings']}"
+                    f" · свежие при скане {last['fresh_listings']}"
+                )
+                valuation = last.get("valuation", {})
+                routes = ("bid", "resale")
+                candidates = sum(
+                    valuation.get(key, {}).get("paper_candidates", 0) for key in routes
+                )
+                positive = [valuation.get(key, {}).get("positive", 0) for key in routes]
+                lines.append(
+                    f"Оценено {valuation.get('assessed', 0)} · прошли фильтр {candidates}"
+                    f" · плюсы {positive[0]} заявки / {positive[1]} история"
+                )
+                rejects = sorted(valuation.get("rejections", {}).items(), key=lambda row: -row[1])[
+                    :3
+                ]
+                if rejects:
+                    lines.append("Отсев: " + " · ".join(f"{reason} {n}" for reason, n in rejects))
+            if posts := last.get("public_posts"):
+                count = posts.get("sample", 0)
+                if posts["status"] in {"ANNOUNCEMENTS_ONLY", "REPORTED_SALES_ONLY"}:
+                    label = "объявления" if market == "tonnel" else "публикации продаж"
+                    lines.append(f"{market.upper()} · {label} {count} · текущих котировок 0")
+                elif posts.get("reason"):
+                    lines.append(f"{market.upper()} · канал: {posts['reason']}")
             if market == "tonnel" and last.get("coverage"):
                 lines.append("Tonnel replay: " + " … ".join(last["coverage"]))
             market_buttons.append(
@@ -95,6 +148,24 @@ class FlippingWorker:
         action = "resume" if self.purchase.stopped else "stop"
         rows = [
             market_buttons,
+            [
+                {
+                    "text": f"{tier} {'✓' if tier in settings['tiers'] else '○'}",
+                    "callback_data": f"control:flip:{version}:{tier.lower()}",
+                }
+                for tier in ("T1", "T2", "T3")
+            ],
+            [
+                {
+                    "text": f"{amount} GRAM",
+                    "callback_data": f"control:flip:{version}:profit={amount}",
+                }
+                for amount in PROFIT_PRESETS
+            ],
+            [
+                {"text": f"ROI {pct}%", "callback_data": f"control:flip:{version}:roi={pct}"}
+                for pct in ROI_PRESETS
+            ],
             [
                 {
                     "text": "Пауза сканера" if settings["enabled"] else "Запустить PAPER",
@@ -109,15 +180,34 @@ class FlippingWorker:
         return "\n".join(lines), rows
 
     async def cycle(self, enabled):
+        version, options = self.settings()
         self._health("SCANNING")
+
+        def keep_scanning():
+            current, config = self.settings()
+            return current == version and config["enabled"] and not self.purchase.stopped
+
+        cancellation = Event()
+        self.dispatch_cancellation = cancellation
+        publisher = self.publisher(lambda: not cancellation.is_set()) if self.publisher else None
+        policy = make_policy(
+            Decimal(options["profit"]),
+            Decimal(options["roi"]) / 100,
+            enable_t3="T3" in options["tiers"],
+        )
         try:
             with InstanceLock(self.folder / "v15-scanner.lock"):
                 result = await run(
                     self.folder,
                     markets=enabled,
-                    collection=DEFAULT_COLLECTION,
+                    collection=None,
                     tonnel_pages=2,
-                    portals_pages=1,
+                    portals_pages=4,
+                    policy=policy,
+                    notify=publisher.send if publisher else None,
+                    keep_scanning=keep_scanning,
+                    filters=lambda quote: matches(options, quote),
+                    enabled_tiers=options["tiers"],
                 )
         except InstanceBusy:
             self._health("SCANNER_BUSY")
@@ -126,6 +216,8 @@ class FlippingWorker:
         else:
             self.store.set_state("flipping_last_scan", {"at": time.time(), "markets": result})
             self._health("PAPER_ACTIVE")
+        finally:
+            cancellation.set()
 
     async def serve(self, interval):
         next_scan = 0.0

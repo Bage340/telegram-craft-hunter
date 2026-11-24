@@ -20,6 +20,7 @@ from .dedicated_bot import (
     DedicatedBotTransport,
     extract_creation_token,
 )
+from .flipping_alerts import OpportunityPublisher
 from .flipping_cards import deliver, demo_quote
 from .flipping_sources import DEFAULT_COLLECTION, sources
 from .flipping_worker import FlippingWorker
@@ -299,6 +300,29 @@ async def _serve_control(identity, store, seconds, purchase, worker):
         purchase=purchase,
         flipping=worker,
     )
+
+    def publisher(dispatch_guard):
+        current = panel.identity
+        if current.approved_chat_id is None:
+            return None
+        router = ForumRouter(
+            store,
+            transport,
+            approved_chat_id=current.approved_chat_id,
+            owner_user_id=current.owner_id,
+            bot_user_id=panel.bot_id,
+        )
+
+        async def fallback_photo(quote):
+            return await fetch_telegram_gift_photo(
+                quote,
+                env=worker.folder.parent / "secure-local" / "local.env",
+                owner_id=current.owner_id,
+            )
+
+        return OpportunityPublisher(router, purchase, fallback_photo, dispatch_guard=dispatch_guard)
+
+    worker.publisher = publisher
     scanning = asyncio.create_task(worker.serve(lambda: panel.settings().poll_interval_seconds))
     try:
         return await _listen(panel, transport, store, seconds)

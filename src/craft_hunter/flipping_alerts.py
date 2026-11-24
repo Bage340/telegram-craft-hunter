@@ -1,0 +1,122 @@
+"""Verify and deliver a maximum of one non-demo opportunity per scan cycle."""
+
+import json
+import time
+from dataclasses import astuple, dataclass
+from decimal import Decimal
+
+from .flipping_cards import card_delivery, deliver, exact_link
+from .purchase import ExitTerms, PortalsPurchase
+from .transport import FLOOD_WAIT_ERRORS
+
+
+@dataclass(frozen=True)
+class CardValuation:
+    terms: ExitTerms
+    seller_fee: Decimal
+    tier: str
+    rarity: tuple[str, ...]
+    bid_slots: int = 0
+
+
+class OpportunityPublisher:
+    def __init__(self, router, purchase, fallback_photo, *, dispatch_guard=lambda: True):
+        self.router, self.purchase, self.fallback_photo = router, purchase, fallback_photo
+        self.dispatch_guard = dispatch_guard
+        self.attempted = False
+
+    async def send(self, screen, assessment):
+        if self.attempted or self.purchase.stopped:
+            return
+        choice = self._choose(assessment)
+        if choice is None:
+            return
+        flow, valuation = choice
+        ask = assessment.ask
+        if exact_link(ask) is None:
+            screen.rejections["alert:exact_lot_unverified"] += 1
+            return
+        dedupe = f"flipping-mvp:{ask.market}:{ask.native_id}"
+        if card_delivery(self.router, dedupe):
+            screen.rejections["alert:deduplicated"] += 1
+            return
+        self.attempted = True
+        try:
+            await self._verify_and_send(screen, assessment, valuation, flow, dedupe)
+        except (OSError, ValueError, TimeoutError, *FLOOD_WAIT_ERRORS) as exc:
+            screen.rejections["alert:" + type(exc).__name__] += 1
+
+    async def _verify_and_send(self, screen, assessment, valuation, flow, dedupe):
+        ask = assessment.ask
+        intent = {
+            "currency": ask.currency,
+            "collection": ask.collection_id,
+            "listing": ask.native_id,
+            "price": str(ask.price),
+        }
+        adapter = PortalsPurchase(screen.source)
+        intent["exit_terms"] = json.dumps(astuple(valuation.terms))
+
+        valid_until = 0.0
+
+        def dispatch_guard():
+            return self.dispatch_guard() and time.time() < valid_until
+
+        async def verify():
+            nonlocal valid_until
+            if self.purchase.stopped or (screen.keep_scanning and not screen.keep_scanning()):
+                return False
+            result = await adapter.preflight(intent, now=time.time())
+            if result.reason:
+                screen.rejections["alert:" + result.reason] += 1
+            valid_until = result.valid_until or 0.0
+            return (
+                not result.reason
+                and not self.purchase.stopped
+                and (not screen.keep_scanning or screen.keep_scanning())
+            )
+
+        if not await verify():
+            return
+        result = await deliver(
+            self.router,
+            self.purchase,
+            ask,
+            assessment.windows,
+            dedupe_key=dedupe,
+            economics=flow,
+            valuation=valuation,
+            fallback_photo=self.fallback_photo,
+            verify=verify,
+            dispatch_guard=dispatch_guard,
+        )
+        screen.counts["cards_" + result["status"]] += 1
+
+    @staticmethod
+    def _choose(assessment):
+        ask, bid, resale = assessment.ask, assessment.bid, assessment.resale
+        result = assessment.bid_result
+        rate = assessment.seller_rate
+        if result and result.status == "ACCEPT" and bid.cashflow and bid.cashflow.profit > 0:
+            terms = ExitTerms.for_bid(ask, bid.bid, rate)
+            valuation = CardValuation(
+                terms, bid.seller_fee, result.tier, _rarity(result), bid.bid.depth
+            )
+            return bid.cashflow, valuation
+        if resale.result and resale.result.status == "ACCEPT" and resale.cashflow.profit > 0:
+            result = resale.result
+            terms = ExitTerms.for_resale(ask, resale.exit_price, rate)
+            return resale.cashflow, CardValuation(
+                terms, resale.seller_fee, result.tier, _rarity(result)
+            )
+        return None
+
+
+def _rarity(result):
+    number = result.features.number
+    flags = result.features.backdrop_flags
+    if number.pattern_class not in {"UNKNOWN", "N-D"}:
+        flags = (number.pattern_class, *flags)
+    if result.features.visual.is_monochrome:
+        flags = (*flags, "MONOCHROME")
+    return flags

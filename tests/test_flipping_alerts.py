@@ -1,0 +1,200 @@
+import asyncio
+import time
+from decimal import Decimal
+from types import SimpleNamespace
+from uuid import UUID
+
+from craft_hunter import flipping_cards
+from craft_hunter.flipping_alerts import OpportunityPublisher
+from craft_hunter.flipping_market_screen import MarketScreen
+from craft_hunter.flipping_valuation import assess, make_policy
+from craft_hunter.market_history import SaleWindow
+from craft_hunter.markets import FeeSchedule, MarketSnapshot, Quote
+from craft_hunter.portals_listing import PORTALS_SHARE_SOURCE, portals_share_url
+from craft_hunter.purchase import Audience, PortalsPurchase, PurchaseCoordinator
+
+COL, LISTING, BID = (str(UUID(int=i)) for i in (701, 702, 703))
+
+
+def test_positive_fixture_delivers_one_signed_route_and_refuses_changed_bid(tmp_path, monkeypatch):
+    class Router:
+        owner_user_id, bot_user_id, chat_id = 11, 22, -33
+
+        def __init__(self, store):
+            self.store = SimpleNamespace(db=store.db)
+            store.db.execute(
+                "CREATE TABLE forum_notifications(chat_id, dedupe_key, thread_id, purpose,"
+                " status, message_id)"
+            )
+            self.cards = []
+
+        def flipping_thread(self):
+            return 44
+
+        async def send_photo(self, caption, photo, markup, key, *, guard=None):
+            assert guard and await asyncio.to_thread(guard)
+            self.store.db.execute(
+                "INSERT INTO forum_notifications VALUES(?, ?, 44, 'flipping', 'sent', 55)",
+                (self.chat_id, key),
+            )
+            self.cards.append((caption, photo, markup))
+            return SimpleNamespace(status="sent", message_id=55)
+
+    class Source:
+        active = True
+
+        async def detail(self, collection, listing):
+            return MarketSnapshot("portals", "ok", (ask,))
+
+        async def fees(self, collection):
+            return MarketSnapshot("portals", "ok", fees=FeeSchedule(seller_rate=Decimal("0.02")))
+
+        async def balance(self):
+            return SimpleNamespace(
+                reason="", currency="GRAM", available=Decimal(30), frozen=Decimal(0)
+            )
+
+        async def zero_commission(self, collection):
+            return False
+
+        async def scoped_offers(self, collection, scope, *, limit):
+            if self.active:
+                return MarketSnapshot("portals", "ok", (bid,))
+            return MarketSnapshot("portals", "empty")
+
+    now = time.time()
+    ask = Quote(
+        "portals",
+        COL,
+        "ask",
+        Decimal(10),
+        "GRAM",
+        now,
+        source="contract",
+        native_id=LISTING,
+        self_owned=False,
+        unlocked=True,
+        single_gift=True,
+        fiat_in_progress=False,
+        gift_number=8621,
+        attributes=(("model", "A"), ("backdrop", "Black"), ("symbol", "B")),
+        exact_url=portals_share_url(LISTING),
+        exact_url_source=PORTALS_SHARE_SOURCE,
+    )
+    bid = Quote(
+        "portals",
+        COL,
+        "bid",
+        Decimal(20),
+        "GRAM",
+        now,
+        native_id=BID,
+        self_owned=False,
+        scope="broad",
+        raw_attributes="{}",
+        expiry_known=True,
+    )
+    windows = (SaleWindow(7, "PARTIAL", 10, 10, Decimal(18), Decimal(18), exact=10),)
+    assessment = assess(ask, (bid,), Decimal("0.02"), windows, make_policy(), now=now)
+    source = Source()
+    monkeypatch.setattr(flipping_cards, "verified_photo", lambda quote: b"image-fixture")
+
+    async def exercise():
+        with PurchaseCoordinator(
+            tmp_path / "paper.sqlite", {"portals": PortalsPurchase(source)}
+        ) as p:
+            p.configure_limit("GRAM", Decimal(20), Decimal(40))
+            router = Router(p)
+            screen = MarketScreen(source, None)
+            await OpportunityPublisher(router, p, None).send(screen, assessment)
+            await OpportunityPublisher(router, p, None).send(screen, assessment)
+            assert len(router.cards) == 1
+            assert screen.counts["cards_sent"] == 1
+            caption, photo, markup = router.cards[0]
+            assert "T1 · заявка" in caption and "мед. 18" in caption
+            assert photo == b"image-fixture"
+            buy, link = markup["inline_keyboard"][0]
+            assert link["url"] == ask.exact_url
+            key = buy["callback_data"].split(":")[-1]
+            audience = Audience(11, 22, -33, 44, 55)
+            preview = await p.preview(key, audience, now=now)
+            assert preview.nonce
+            source.active = False
+            assert await p.confirm(key, preview.nonce, audience, now=now) == "bid_unavailable"
+            assert p.ledger() == (0, 0)
+
+    asyncio.run(exercise())
+
+
+def test_cancelled_send_is_never_dispatched_and_can_be_retried(tmp_path, monkeypatch):
+    import threading
+
+    from craft_hunter.dedicated_bot import BotIdentity, DedicatedBotTransport
+    from craft_hunter.forum import ForumRouter
+    from craft_hunter.storage import Store
+
+    cancellation = threading.Event()
+    requests = []
+
+    def request(method, parameters):
+        requests.append(method)
+        return {
+            "ok": True,
+            "result": {
+                "message_id": 52,
+                "chat": {"id": -33},
+                "message_thread_id": 44,
+                "photo": [{}],
+            },
+        }
+
+    async def exercise():
+        with Store(tmp_path / "forum") as store:
+            transport = DedicatedBotTransport(
+                BotIdentity("Craft_Hunter_bot", "22:" + "x" * 35, 11, -33), store
+            )
+            transport.verified = True
+            monkeypatch.setattr(transport, "_request", request)
+            router = ForumRouter(
+                store, transport, approved_chat_id=-33, owner_user_id=11, bot_user_id=22
+            )
+            with store.db:
+                store.db.execute(
+                    "INSERT INTO forum_topics VALUES(-33,44,'flipping',0,'ready',NULL)"
+                )
+
+            async def stop_at_destination():
+                cancellation.set()
+
+            monkeypatch.setattr(router, "verify_destination", stop_at_destination)
+
+            def guard():
+                return not cancellation.is_set()
+
+            outcome = await router.send_photo("test", b"photo", {}, "paper-key", guard=guard)
+            assert outcome.status == "paused" and not requests
+            assert store.db.execute("SELECT count(*) FROM forum_notifications").fetchone()[0] == 0
+
+            async def do_nothing():
+                return None
+
+            monkeypatch.setattr(router, "verify_destination", do_nothing)
+            original = transport._guarded_request
+
+            def stop_before_request(method, parameters, check):
+                cancellation.set()
+                return original(method, parameters, check)
+
+            cancellation.clear()
+            monkeypatch.setattr(transport, "_guarded_request", stop_before_request)
+            outcome = await router.send_photo("test", b"photo", {}, "paper-key", guard=guard)
+            assert outcome.status == "paused" and not requests
+            assert store.db.execute("SELECT count(*) FROM forum_notifications").fetchone()[0] == 0
+
+            cancellation.clear()
+            transport.last_request_at = 0
+            monkeypatch.setattr(transport, "_guarded_request", original)
+            outcome = await router.send_photo("test", b"photo", {}, "paper-key", guard=guard)
+            assert outcome.status == "sent" and requests == ["sendPhoto"]
+
+    asyncio.run(exercise())

@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, build_opener
+from uuid import UUID
 
 from dotenv import dotenv_values
 
@@ -20,6 +21,7 @@ from .browser_market import BrowserGet
 from .instance import InstanceLock
 from .market_credentials import load_key
 from .markets import HttpResponse, MarketSnapshot, PortalsAdapter, retry_time
+from .portals_catalog import Collection
 from .tonnel_market import EVENTS_URL, TonnelEventAdapter
 
 DEFAULT_COLLECTION = "6d216503-7294-4204-aece-ac11534640a4"
@@ -137,6 +139,46 @@ class PortalsSource:
         ok = result.status in {"ok", "empty"}
         terminal = ok and result.rows < 20
         follow = str(offset + 20) if ok and not terminal and offset + 20 <= 700 else None
+        return Page(result, follow, terminal)
+
+    def collections(self):
+        try:
+            response = self.adapter.read("/collections/preview", {})
+        except OSError:
+            return "network_error", ()
+        if response.status != 200:
+            reason = {401: "auth_rejected", 403: "access_blocked", 429: "rate_limited"}
+            return reason.get(response.status, f"http_{response.status}"), ()
+        try:
+            rows = response.payload["collections"]
+            if not isinstance(rows, list) or not rows:
+                raise ValueError("Unexpected collection catalog")
+            catalog = {}
+            for row in rows:
+                collection_id, name = str(UUID(row["id"])), row["name"]
+                if not isinstance(name, str) or not name.strip() or collection_id in catalog:
+                    raise ValueError("Invalid catalog identity")
+                volume = (
+                    Decimal(row["day_volume"]) if isinstance(row.get("day_volume"), str) else None
+                )
+                if volume is not None and (
+                    not volume.is_finite() or not 0 <= volume < Decimal("1e21")
+                ):
+                    volume = None
+                zero = row.get("zero_commission")
+                catalog[collection_id] = Collection(
+                    collection_id, name, volume, zero if type(zero) is bool else None
+                )
+        except (AttributeError, KeyError, TypeError, ValueError, InvalidOperation):
+            return "catalog_schema_error", ()
+        return "ok", tuple(catalog.values())
+
+    def listing_page(self, collection, cursor):
+        offset = int(cursor or 0)
+        result = self.adapter.fetch(collection, "ask", now=time.time(), offset=offset, newest=True)
+        ok = result.status in {"ok", "empty"}
+        terminal = ok and result.rows < 20
+        follow = str(offset + 16) if ok and not terminal and offset + 16 <= 100_000 else None
         return Page(result, follow, terminal)
 
     def scoped_asks(self, collection, traits):
@@ -294,6 +336,12 @@ class AsyncSource:
 
     async def detail(self, collection, listing):
         return await self._run("detail", collection, listing)
+
+    async def collections(self):
+        return await self._run("collections")
+
+    async def listing_page(self, collection, cursor):
+        return await self._run("listing_page", collection, cursor)
 
     async def scoped_asks(self, collection, traits):
         return await self._run("scoped_asks", collection, traits)

@@ -1,10 +1,13 @@
 """Persistent two-step PAPER approval. The only execution target is SQLite."""
 
+import hashlib
+import json
 import secrets
 import sqlite3
+import time
 from dataclasses import astuple, dataclass
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, DecimalException
 from typing import Protocol
 
 from .portals_listing import portals_share_url
@@ -55,15 +58,133 @@ class Preflight:
     reason: str = ""
     nonce: str | None = None
     currency: str | None = None
+    valid_until: float | None = None
 
 
 class MarketPurchaseAdapter(Protocol):
     async def preflight(self, intent, *, now: float) -> Preflight: ...
 
 
+@dataclass(frozen=True)
+class ExitCheck:
+    reason: str = ""
+    valid_until: float | None = None
+
+
+@dataclass(frozen=True)
+class ExitTerms:
+    strategy: str
+    price: str
+    rate: str
+    traits_hash: str
+    bid_id: str = ""
+    bid_scope: str = ""
+    bid_traits_hash: str = ""
+
+    @staticmethod
+    def traits(quote):
+        return hashlib.sha256(quote.raw_attributes.encode()).hexdigest()
+
+    @classmethod
+    def for_bid(cls, ask, bid, rate):
+        return cls(
+            "BID",
+            str(bid.price),
+            str(rate),
+            cls.traits(ask),
+            bid.native_id,
+            bid.scope,
+            cls.traits(bid),
+        )
+
+    @classmethod
+    def for_resale(cls, ask, price, rate):
+        return cls("TRADE", str(price), str(rate), cls.traits(ask))
+
+
 class PortalsPurchase:
     def __init__(self, source):
         self.source = source
+
+    async def check_exit(self, quote, fees, terms, *, now=None):
+        from .portals_exit import MAX_SNAPSHOT_AGE, match_exit, resolve_seller_rate
+
+        if terms.traits_hash != terms.traits(quote):
+            return ExitCheck("listing_traits_changed")
+        flag = await self.source.zero_commission(quote.collection_id)
+        rate = resolve_seller_rate(fees, flag)
+        if rate is None or rate != Decimal(terms.rate):
+            return ExitCheck("seller_rate_changed_or_unverified")
+        price = Decimal(terms.price)
+        valid_until = quote.observed_at + MAX_SNAPSHOT_AGE
+        if terms.strategy == "BID":
+            if terms.bid_scope not in {"broad", "trait"}:
+                return ExitCheck("exit_scope_invalid")
+            book = await self.source.scoped_offers(quote.collection_id, terms.bid_scope, limit=50)
+            if book.status != "ok":
+                return ExitCheck(book.reason or "bid_unavailable")
+            eligible = [
+                bid
+                for bid in book.quotes
+                if bid.native_id == terms.bid_id
+                and bid.price == price
+                and bid.scope == terms.bid_scope
+                and terms.traits(bid) == terms.bid_traits_hash
+            ]
+            outcome = match_exit(
+                quote, eligible, rate, None, now=time.time() if now is None else now
+            )
+            if not outcome.cashflow or outcome.cashflow.profit <= 0:
+                return ExitCheck("bid_changed_or_stale")
+            bid = outcome.bid
+            valid_until = min(valid_until, bid.observed_at + MAX_SNAPSHOT_AGE)
+            if bid.expires_at is not None:
+                valid_until = min(valid_until, bid.expires_at)
+        elif terms.strategy == "TRADE":
+            reason, competition_until = await self._resale_check(quote, price, rate, now)
+            if reason:
+                return ExitCheck(reason)
+            valid_until = min(valid_until, competition_until)
+        else:
+            return ExitCheck("exit_strategy_invalid")
+        return ExitCheck(valid_until=valid_until)
+
+    async def _resale_check(self, quote, price, rate, now):
+        from .portals_exit import MAX_SNAPSHOT_AGE, entry_blocker
+
+        traits = dict(quote.attributes)
+        required = {"model": "models", "backdrop": "backdrops", "symbol": "symbols"}
+        if set(traits) != required.keys():
+            return "resale_traits_unverified", 0
+        filters = {required[name]: value for name, value in traits.items()}
+        book = await self.source.scoped_asks(quote.collection_id, filters)
+        if book.status != "ok":
+            return book.reason or "resale_competition_unverified", 0
+        stamp = time.time() if now is None else now
+        if reason := entry_blocker(quote, stamp):
+            return reason, 0
+        competitors = [
+            other
+            for other in book.quotes
+            if other.native_id != quote.native_id
+            and other.collection_id == quote.collection_id
+            and other.currency == quote.currency
+            and other.status == "active"
+            and other.side == "ask"
+            and other.single_gift is not False
+            and 0 <= stamp - other.observed_at < MAX_SNAPSHOT_AGE
+            and money(other.price, positive=True)
+            and dict(other.attributes) == traits
+        ]
+        if not any(not entry_blocker(other, stamp) for other in competitors):
+            return "resale_competition_unverified", 0
+        floor = min(competitors, key=lambda other: other.price)
+        if price > floor.price:
+            return "resale_exit_above_competition", 0
+        flow = cashflow(quote.price, price, Decimal(0), price * rate, Decimal(0))
+        if flow is None or flow.profit <= 0:
+            return "resale_no_longer_profitable", 0
+        return "", floor.observed_at + MAX_SNAPSHOT_AGE
 
     async def preflight(self, intent, *, now):
         if intent["currency"] != "GRAM":
@@ -94,11 +215,16 @@ class PortalsPurchase:
         balance = await self.source.balance()
         if balance.reason or balance.currency != quote.currency or balance.available is None:
             return Preflight(required=required, reason=balance.reason or "balance_unknown")
+        if balance.available < required:
+            return Preflight(required, balance.available, balance.frozen, "insufficient_balance")
+        exit_check = ExitCheck()
+        if "exit_terms" in intent.keys():
+            terms = ExitTerms(*json.loads(intent["exit_terms"]))
+            exit_check = await self.check_exit(quote, fees.fees, terms)
+            if exit_check.reason:
+                return Preflight(reason=exit_check.reason)
         return Preflight(
-            required,
-            balance.available,
-            balance.frozen,
-            "insufficient_balance" if balance.available < required else "",
+            required, balance.available, balance.frozen, valid_until=exit_check.valid_until
         )
 
 
@@ -129,6 +255,8 @@ class PurchaseCoordinator:
                 UNIQUE(chat,dedupe));
             CREATE TABLE IF NOT EXISTS paper_listing_links(
                 intent TEXT PRIMARY KEY, url TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS paper_exit_constraints(
+                intent TEXT PRIMARY KEY, terms TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS paper_purchase_audit(
                 at REAL NOT NULL, intent TEXT NOT NULL, outcome TEXT NOT NULL);
         """)
@@ -156,7 +284,9 @@ class PurchaseCoordinator:
         with self.db:
             self.db.execute("UPDATE paper_switch SET stopped=? WHERE id=1", (stopped,))
             if stopped:
-                self.db.execute("UPDATE paper_intents SET nonce=NULL WHERE status='OPEN'")
+                self.db.execute(
+                    "UPDATE paper_intents SET nonce=NULL,status='STOPPED' WHERE status='OPEN'"
+                )
 
     @property
     def stopped(self):
@@ -176,6 +306,7 @@ class PurchaseCoordinator:
         demo=False,
         delivery_key=None,
         exact_url=None,
+        exit_terms=None,
     ):
         if exact_url is not None and (
             market != "portals" or exact_url != portals_share_url(listing)
@@ -224,6 +355,13 @@ class PurchaseCoordinator:
             )
             if exact_url is not None:
                 self.db.execute("INSERT INTO paper_listing_links VALUES(?,?)", (key, exact_url))
+            if exit_terms is not None:
+                if demo or market != "portals" or not isinstance(exit_terms, ExitTerms):
+                    raise ValueError("Invalid PAPER route binding")
+                self.db.execute(
+                    "INSERT INTO paper_exit_constraints VALUES(?,?)",
+                    (key, json.dumps(astuple(exit_terms))),
+                )
             if delivery_key is not None:
                 self.db.execute(
                     "INSERT INTO paper_card_deliveries VALUES(?,?,?)",
@@ -244,6 +382,17 @@ class PurchaseCoordinator:
             (chat, dedupe),
         ).fetchone()
         return row[0] if row else None
+
+    def abandon_unclaimed(self, key):
+        with self.db:
+            changed = self.db.execute(
+                "UPDATE paper_intents SET status='UNSENT',nonce=NULL "
+                "WHERE key=? AND message=0 AND status IN ('OPEN','STOPPED')",
+                (key,),
+            ).rowcount
+            if changed:
+                self.db.execute("DELETE FROM paper_card_deliveries WHERE intent=?", (key,))
+        return changed == 1
 
     def bind_message(self, key, audience):
         if type(audience.message) is not int or audience.message <= 0:
@@ -296,8 +445,12 @@ class PurchaseCoordinator:
         if adapter is None:
             return Preflight(reason="manual_only_no_approved_listing_or_balance")
         try:
-            result = await adapter.preflight(row, now=now)
-        except (OSError, ValueError, KeyError, TypeError, TimeoutError):
+            terms = self.db.execute(
+                "SELECT terms FROM paper_exit_constraints WHERE intent=?", (row["key"],)
+            ).fetchone()
+            intent = {**dict(row), "exit_terms": terms[0]} if terms else row
+            result = await adapter.preflight(intent, now=now)
+        except (OSError, ValueError, KeyError, TypeError, TimeoutError, DecimalException):
             return Preflight(reason="read_only_preflight_unavailable")
         if result.reason:
             return result
@@ -317,6 +470,8 @@ class PurchaseCoordinator:
             return None
         result = await self._preflight(row, now)
         fresh = now if clock is None else clock()
+        if result.valid_until is not None and result.valid_until <= fresh:
+            return Preflight(reason="exit_expired")
         if result.reason or (
             not row["demo"]
             and not self._within_limits(
@@ -375,6 +530,9 @@ class PurchaseCoordinator:
             if result.reason:
                 self._audit(key, fresh, result.reason)
                 return result.reason
+            if result.valid_until is not None and result.valid_until <= fresh:
+                self._audit(key, fresh, "exit_expired")
+                return "exit_expired"
             if result.required != Decimal(row["preview_total"]):
                 self._audit(key, fresh, "total_changed")
                 return "total_changed"
@@ -421,6 +579,13 @@ class PurchaseCoordinator:
             Decimal(0),
         )
         return spent + required <= Decimal(limits["daily"])
+
+    def recent(self, limit=3):
+        return self.db.execute(
+            "SELECT at,market,currency,amount,demo FROM paper_purchase_ledger "
+            "ORDER BY at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
 
     def ledger(self):
         row = self.db.execute(

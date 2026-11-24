@@ -310,3 +310,31 @@ def test_long_poll_handles_events_without_sleeping_for_gift_poll_interval(tmp_pa
     assert [p["timeout"] for p in reads] == [30, 30, 30]
     assert [p["offset"] for p in reads] == [0, 8, 8]
     assert not any(s >= 30 for s in waits)
+
+
+def test_flipping_panel_validates_owner_filters_tiers_and_emergency_stop(tmp_path):
+    from craft_hunter.flipping_worker import FlippingWorker
+    from craft_hunter.purchase import PurchaseCoordinator
+
+    api = FakeTransport()
+    with Store(tmp_path / "db") as store, PurchaseCoordinator(tmp_path / "paper") as paper:
+        worker = FlippingWorker(store, tmp_path / "market", paper)
+        panel = ControlPanel(store, api, IDENTITY, purchase=paper, flipping=worker)
+        assert (
+            asyncio.run(panel.process_update(command(text="/flip_profit 8", user=99))) == "ignored"
+        )
+        assert (
+            asyncio.run(
+                panel.process_update(command(text="/flip_collections Myth Mask | Swiss Watch"))
+            )
+            == "sent"
+        )
+        assert worker.settings()[1]["collections"] == ["myth mask", "swiss watch"]
+        assert asyncio.run(panel.process_update(callback(2, "control:flip:2:roi=10"))) == "sent"
+        assert asyncio.run(panel.process_update(callback(3, "control:flip:3:t3"))) == "sent"
+        assert asyncio.run(panel.process_update(callback(4, "control:flip:4:stop"))) == "sent"
+        assert worker.settings()[1]["roi"] == "10"
+        assert worker.settings()[1]["tiers"] == ["T1", "T2", "T3"]
+        assert paper.stopped and not worker.settings()[1]["enabled"]
+        assert asyncio.run(panel.process_update(callback(5, "control:flip:4:resume"))) == "stale"
+        assert paper.stopped
