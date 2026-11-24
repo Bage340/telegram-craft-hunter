@@ -46,6 +46,13 @@ class ListingStore:
             CREATE INDEX IF NOT EXISTS market_listings_fresh ON market_listings(last_seen);
             CREATE INDEX IF NOT EXISTS market_listings_collection
                 ON market_listings(collection,last_seen);
+            CREATE TABLE IF NOT EXISTS listing_price_episodes(
+                listing TEXT NOT NULL, collection TEXT NOT NULL, listed_at REAL NOT NULL,
+                currency TEXT NOT NULL, price TEXT NOT NULL, first_seen REAL NOT NULL,
+                last_seen REAL NOT NULL, PRIMARY KEY(listing,listed_at,currency,price)
+            );
+            CREATE INDEX IF NOT EXISTS listing_episode_recent
+                ON listing_price_episodes(collection,last_seen);
             CREATE TABLE IF NOT EXISTS listing_events(
                 id INTEGER PRIMARY KEY, listing TEXT NOT NULL, kind TEXT NOT NULL,
                 at REAL NOT NULL, price TEXT NOT NULL, currency TEXT NOT NULL
@@ -246,6 +253,7 @@ class ListingStore:
                 json.dumps(asdict(quote), default=str),
             ),
         )
+        self._record_price_episode(quote)
         if kind != "unchanged":
             self.db.execute(
                 "INSERT INTO listing_events(listing,kind,at,price,currency) VALUES(?,?,?,?,?)",
@@ -253,17 +261,56 @@ class ListingStore:
             )
         return kind
 
+    def _record_price_episode(self, quote):
+        listed = quote.source_at
+        seen = quote.observed_at
+        if (
+            listed is None
+            or not 0 < listed <= seen
+            or quote.status != "active"
+            or quote.single_gift is not True
+            or quote.self_owned is not False
+        ):
+            return
+        self.db.execute(
+            """INSERT INTO listing_price_episodes VALUES(?,?,?,?,?,?,?)
+               ON CONFLICT(listing,listed_at,currency,price) DO UPDATE SET
+               first_seen=min(first_seen,excluded.first_seen),
+               last_seen=max(last_seen,excluded.last_seen)""",
+            (
+                quote.native_id,
+                quote.collection_id,
+                listed,
+                quote.currency,
+                str(quote.price.normalize()),
+                seen,
+                seen,
+            ),
+        )
+
     def listing_observations(self, collection, after):
-        observations = {}
+        observations = defaultdict(list)
+        for identity, price, listed, seen in self.db.execute(
+            "SELECT listing,price,listed_at,first_seen FROM listing_price_episodes "
+            "WHERE collection=? AND currency='GRAM' AND last_seen>=?",
+            (collection, after),
+        ):
+            observations[identity].append((Decimal(price), listed, seen))
         for identity, price, seen, data in self.db.execute(
             "SELECT id,price,last_seen,quote FROM market_listings "
-            "WHERE collection=? AND last_seen>=?",
+            "WHERE collection=? AND currency='GRAM' AND last_seen>=?",
             (collection, after),
         ):
             quote = json.loads(data)
             listed = quote.get("source_at")
-            if type(listed) in (float, int) and 0 < listed <= seen and quote.get("single_gift"):
-                observations[identity] = (Decimal(price), listed, seen)
+            if (
+                type(listed) in (float, int)
+                and 0 < listed <= seen
+                and quote.get("single_gift") is True
+                and quote.get("self_owned") is False
+                and quote.get("status") == "active"
+            ):
+                observations[identity].append((Decimal(price), listed, seen))
         return observations
 
     def counts(self, now):

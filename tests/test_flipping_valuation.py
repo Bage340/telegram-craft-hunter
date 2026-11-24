@@ -6,6 +6,7 @@ from craft_hunter.flipping_valuation import assess, best_paper_route, make_polic
 from craft_hunter.market_history import SaleWindow
 from craft_hunter.markets import Quote
 from craft_hunter.portals_exit import POST_PURCHASE
+from craft_hunter.resale_market import Competition
 
 NOW = 10000.0
 COL = str(UUID(int=1))
@@ -41,7 +42,7 @@ def test_positive_bid_and_partial_resale_are_distinct():
     assert POST_PURCHASE in report.bid.blockers
     assert report.bid_result.tier == "T1"
     assert "CONDITIONAL_BID" in report.bid_result.reasons
-    assert report.resale.cashflow.profit == Decimal("6.66")
+    assert report.resale.cashflow.profit == Decimal("5.47")
     assert report.resale.result.status == "NEEDS_REVIEW"
     assert report.resale.result.reasons == ("SALE_COVERAGE_PARTIAL",)
 
@@ -64,7 +65,18 @@ def test_resale_requires_linked_sales_in_addition_to_covered_comparables():
         "RELIST_SELL_THROUGH_UNVERIFIED",
     )
     linked = replace(week, linked_sales=2, median_listed_seconds=350.0)
-    result = assess(ask, (), Decimal(".02"), (linked,), policy, now=NOW).resale.result
+    provisional = assess(ask, (), Decimal(".02"), (linked,), policy, now=NOW).resale.result
+    assert provisional.reasons == ("RESALE_COMPETITION_REQUIRED",)
+    competition = Competition(Decimal("17"), 2, NOW + 20)
+    result = assess(
+        ask,
+        (),
+        Decimal(".02"),
+        (linked,),
+        policy,
+        now=NOW,
+        competition=competition,
+    ).resale.result
     assert result.status == "ACCEPT" and result.tier == "T3"
 
 
@@ -82,12 +94,66 @@ def test_strong_linked_resale_can_reach_t1_without_relaxing_floors():
         exact=12,
         distinct_exact=12,
         linked_sales=4,
+        median_listed_seconds=350.0,
         flags=("COMPOSITE_DEDUP",),
     )
-    priced = assess(ask, (bid,), Decimal(".02"), (week,), make_policy(), now=NOW)
+    competition = Competition(Decimal("19"), 2, NOW + 20)
+    priced = assess(
+        ask,
+        (bid,),
+        Decimal(".02"),
+        (week,),
+        make_policy(),
+        now=NOW,
+        competition=competition,
+    )
     assert priced.resale.result.tier == "T1" and priced.bid_result.tier == "T2"
     assert best_paper_route(priced)[1] == "TRADE"
     thin = replace(week, linked_sales=2)
     guarded = assess(ask, (bid,), Decimal(".02"), (thin,), make_policy(), now=NOW)
     assert guarded.resale.result.status == "REJECT"
     assert best_paper_route(guarded)[1] == "BID"
+
+
+def test_robust_partial_sample_requires_competition_and_is_capped_at_t2():
+    ask = quote("ask", "10", unlocked=True, single_gift=True, fiat_in_progress=False)
+    week = SaleWindow(
+        7,
+        "PARTIAL",
+        24,
+        24,
+        Decimal(22),
+        Decimal(22),
+        Decimal(20),
+        exact=22,
+        distinct_exact=16,
+        linked_sales=5,
+        median_listed_seconds=350,
+        sale_days=4,
+        newest_exact_at=NOW - 30,
+        independent_median=Decimal(22),
+    )
+    evidence = assess(ask, (), Decimal(".02"), (week,), make_policy(), now=NOW)
+    assert evidence.resale.result.reasons == ("RESALE_COMPETITION_REQUIRED",)
+    verified = assess(
+        ask,
+        (),
+        Decimal(".02"),
+        (week,),
+        make_policy(),
+        now=NOW,
+        competition=Competition(Decimal("18"), 3, NOW + 15),
+    )
+    assert verified.resale.result.status == "ACCEPT"
+    assert verified.resale.result.tier == "T2"
+    assert verified.resale.cashflow.profit == Decimal("6.38")
+    expired = assess(
+        ask,
+        (),
+        Decimal(".02"),
+        (week,),
+        make_policy(),
+        now=NOW,
+        competition=Competition(Decimal("18"), 3, NOW - 1),
+    )
+    assert expired.resale.result.status == "NEEDS_REVIEW"

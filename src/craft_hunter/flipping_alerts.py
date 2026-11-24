@@ -8,6 +8,7 @@ from decimal import Decimal
 from .flipping_cards import card_delivery, deliver, exact_link
 from .flipping_valuation import best_paper_route
 from .purchase import ExitTerms, PortalsPurchase
+from .resale_evidence import ResaleEvidence
 from .transport import FLOOD_WAIT_ERRORS
 
 
@@ -18,6 +19,9 @@ class CardValuation:
     tier: str
     rarity: tuple[str, ...]
     bid_slots: int = 0
+    forecast: ResaleEvidence | None = None
+    confidence: str = ""
+    competition_count: int = 0
 
 
 class OpportunityPublisher:
@@ -102,14 +106,31 @@ class OpportunityPublisher:
             result = assessment.bid_result
             terms = ExitTerms.for_bid(ask, bid.bid, rate)
             valuation = CardValuation(
-                terms, bid.seller_fee, result.tier, _rarity(result), bid.bid.depth
+                terms,
+                bid.seller_fee,
+                result.tier,
+                _rarity(result),
+                bid.bid.depth,
+                confidence="Свежая заявка",
             )
             return bid.cashflow, valuation
         if route == "TRADE":
             result = resale.result
-            terms = ExitTerms.for_resale(ask, resale.exit_price, rate)
+            terms = ExitTerms.for_resale(
+                ask, resale.exit_price, rate, reserve=resale.forecast.risk_reserve
+            )
             return resale.cashflow, CardValuation(
-                terms, resale.seller_fee, result.tier, _rarity(result)
+                terms,
+                resale.seller_fee,
+                result.tier,
+                _rarity(result),
+                forecast=resale.forecast,
+                confidence=(
+                    "Покрытая история"
+                    if resale.forecast.evidence == "COVERED_HISTORY"
+                    else "Сильная частичная выборка"
+                ),
+                competition_count=resale.competition.count,
             )
         return None
 

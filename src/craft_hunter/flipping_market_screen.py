@@ -11,6 +11,7 @@ from .markets import FeeSchedule
 from .portals_catalog import PAUSE_REASONS
 from .portals_exit import resolve_seller_rate
 from .portals_history_chain import HistoryChain, check_history_page, extend_history
+from .resale_market import competition_filters, exact_competition
 from .valuation import classify_number
 
 
@@ -45,6 +46,8 @@ class MarketScreen:
         self.sample_type = "ask"
         self.by_sample = Counter()
         self.history_visited = set()
+        self.competition_available = True
+        self.local_seconds = 0.0
 
     def _check(self, side, result):
         self.calls.append(
@@ -150,6 +153,7 @@ class MarketScreen:
             if book.status in {"ok", "empty"}:
                 bids.extend(bid for bid in book.quotes if bid.scope == scope)
         rate = resolve_seller_rate(self.fees, zero_commission) if self.fees else None
+        local_start = time.perf_counter()
         now = time.time()
         past = defaultdict(list)
         for row in self.sales.comparables(candidates[0], now=now):
@@ -166,7 +170,7 @@ class MarketScreen:
             else {}
         )
         windows_cache = {}
-        accepted = []
+        assessments = []
         for ask in candidates:
             traits = tuple(sorted(ask.attributes))
             number = classify_number(ask.gift_number, now=now).pattern_class
@@ -177,7 +181,11 @@ class MarketScreen:
                 windows_cache[key] = self.sales.windows(
                     ask, now=now, sampled=True, history=history, listings=listings
                 )
-            assessment = assess(ask, bids, rate, windows_cache[key], self.policy, now=now)
+            assessments.append(assess(ask, bids, rate, windows_cache[key], self.policy, now=now))
+        self.local_seconds += time.perf_counter() - local_start
+        pause = await self._check_resale_candidate(assessments, bids, rate)
+        accepted = []
+        for assessment in assessments:
             assessment = replace(
                 assessment,
                 bid_result=self._tier(assessment.bid_result),
@@ -191,8 +199,40 @@ class MarketScreen:
         for _, assessment in sorted(accepted, key=lambda pair: pair[0], reverse=True):
             if self.keep_scanning and not self.keep_scanning():
                 break
-            await self.notify(self, assessment)
-        return ""
+            if not pause:
+                await self.notify(self, assessment)
+        return pause
+
+    async def _check_resale_candidate(self, assessments, bids, rate):
+        if not self.competition_available or (self.keep_scanning and not self.keep_scanning()):
+            return ""
+        comparable = [
+            (index, result)
+            for index, result in enumerate(assessments)
+            if result.resale.provisional_tier
+            and any(tier >= result.resale.provisional_tier for tier in self.enabled_tiers)
+            and competition_filters(result.ask) is not None
+        ]
+        if not comparable:
+            return ""
+        index, candidate = max(
+            comparable,
+            key=lambda pair: (
+                pair[1].resale.provisional_tier in self.enabled_tiers,
+                pair[1].resale.cashflow.profit,
+            ),
+        )
+        ask = candidate.ask
+        self.competition_available = False
+        book = await self.source.scoped_asks(ask.collection_id, competition_filters(ask))
+        pause = self._check("ask_competition", book)
+        now = time.time()
+        evidence = exact_competition(ask, book, now=now)
+        assessments[index] = assess(
+            ask, bids, rate, candidate.windows, self.policy, now=now, competition=evidence
+        )
+        self.counts["resale_competition_checks"] += 1
+        return pause
 
     def _tier(self, result):
         if result and result.status == "ACCEPT" and result.tier not in self.enabled_tiers:
@@ -234,6 +274,7 @@ class MarketScreen:
             **dict(self.counts),
             "calls": self.calls,
             "assessed_by_sample": dict(self.by_sample),
+            "local_analysis_seconds": round(self.local_seconds, 5),
             "bid": dict(self.bid),
             "resale": dict(self.resale),
             "rejections": dict(self.rejections),

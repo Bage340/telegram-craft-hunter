@@ -6,8 +6,9 @@ from uuid import UUID
 
 from craft_hunter.flipping_market_screen import MarketScreen
 from craft_hunter.flipping_sources import Page
-from craft_hunter.market_history import SaleStore
+from craft_hunter.market_history import SaleStore, _window
 from craft_hunter.markets import FeeSchedule, MarketSnapshot, Quote
+from craft_hunter.resale_evidence import estimate_resale
 
 COL, ASK, BID = (str(UUID(int=i)) for i in (100, 200, 300))
 TRAITS = (("model", "A"), ("backdrop", "Black"), ("symbol", "B"))
@@ -262,3 +263,23 @@ def test_resale_exit_quartile_uses_one_conservative_price_per_distinct_gift(tmp_
         assert week.count == 52 and week.distinct_exact == 12
         assert week.median == Decimal("18")
         assert week.conservative_exit == Decimal("10")
+
+
+def test_resale_partial_support_requires_distinct_sale_days_and_price_linked_timings():
+    day = 86400
+    now = 100 * day
+    exact = [(now - 4 * day, Decimal("12"), True, "NATIVE", str(n), None, False) for n in range(14)]
+    repeats = [(now - n * day, Decimal("13"), True, "NATIVE", "0", 10, False) for n in range(1, 4)]
+    cheap = [
+        (now - n * day, Decimal("5"), True, "NATIVE", f"cheap-{n}", 10, False) for n in range(1, 5)
+    ]
+    week = _window(7, now, 30, None, exact + repeats, sampled=True)
+    assert week.sale_days == 1 and week.newest_exact_at == now - 4 * day
+    later = [
+        (now - n * day, Decimal("12"), True, "NATIVE", f"later-{n}", None, False)
+        for n in range(1, 4)
+    ]
+    week = _window(7, now, 30, None, exact + later + cheap, sampled=True)
+    valuation = estimate_resale((week,), Decimal("6"), Decimal("0.02"), now=now)
+    assert valuation.price == Decimal("12")
+    assert valuation.linked_sales == 0 and not valuation.can_check_competition

@@ -117,6 +117,16 @@ def _trait_labels(quote):
     )
 
 
+def _duration(seconds):
+    if seconds is None:
+        return "н/д"
+    if seconds < 3600:
+        return f"{seconds / 60:.0f} мин"
+    if seconds < 86400:
+        return f"{seconds / 3600:.1f} ч"
+    return f"{seconds / 86400:.1f} дн"
+
+
 def card(
     quote,
     windows,
@@ -158,7 +168,7 @@ def card(
             sample = " (част.)" if window.coverage == "PARTIAL" else ""
             lines.append(
                 f"{days}д{sample}: {window.count} · ср. {_amount(window.mean)}"
-                f" · мед. {_amount(window.median)} {quote.currency}"
+                f" · мед. {_amount(window.median)} · конс. {_amount(window.conservative_exit)}"
             )
     month = lookup.get(30)
     if month and month.exact_number_sales:
@@ -176,14 +186,27 @@ def card(
         ]
     if valuation is not None:
         bid = valuation.terms.strategy == "BID"
-        strategy = "заявка, исполнение условно" if bid else "перепродажа, срок не известен"
+        strategy = "выход по заявке, исполнение условно" if bid else "прогноз перепродажи"
         lines += [
             f"{valuation.tier} · {strategy}",
-            f"Выход {_amount(valuation.terms.price)} {quote.currency} · "
+            f"Выход {_amount(Decimal(valuation.terms.price))} {quote.currency} · "
             f"сбор продавца {_amount(valuation.seller_fee)} · прочие 0",
         ]
+        if valuation.confidence:
+            lines.append("Доказательства: " + valuation.confidence)
         if bid:
             lines.append(f"Слотов при оценке: {valuation.bid_slots}")
+        elif (forecast := valuation.forecast) is not None:
+            lines.append(
+                f"Резерв {_amount(forecast.risk_reserve)} · "
+                f"аналогов {forecast.sample} · конкурентов {valuation.competition_count}"
+            )
+            if forecast.median_seconds is not None:
+                lines.append(
+                    f"Время у проданных ({forecast.linked_sales}): "
+                    f"мед. {_duration(forecast.median_seconds)} · "
+                    f"Q1–Q3 {_duration(forecast.low_seconds)}–{_duration(forecast.high_seconds)}"
+                )
         checked = datetime.fromtimestamp(stamp, UTC).strftime("%H:%M:%S UTC")
         lines.append(f"Последняя проверка: {checked}")
         if valuation.rarity:

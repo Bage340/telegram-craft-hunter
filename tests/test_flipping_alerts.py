@@ -111,7 +111,7 @@ def test_positive_fixture_delivers_one_signed_route_and_refuses_changed_bid(tmp_
             assert len(router.cards) == 1
             assert screen.counts["cards_sent"] == 1
             caption, photo, markup = router.cards[0]
-            assert "T1 · заявка" in caption and "мед. 18" in caption
+            assert "T1 · выход по заявке" in caption and "мед. 18" in caption
             assert photo == b"image-fixture"
             buy, link = markup["inline_keyboard"][0]
             assert link["url"] == ask.exact_url
