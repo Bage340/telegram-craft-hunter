@@ -209,3 +209,17 @@ Tonnel показал публичную выборку из 17 сообщени
 Локально прошёл 961 тест, Ruff и проверка формата. PR №23
 объединён в `main` (`adfd4f2`). Изменения этапа 3 собраны в
 [открытом PR №24](https://github.com/Bage340/telegram-craft-hunter/pull/24).
+
+Локальные JSONL четырёх серий сохранены в `3_run/data/secure-market`
+под именами `flipping-mvp-acceptance-20261124T103629.jsonl`,
+`flipping-mvp-acceptance-20261124T104649.jsonl`,
+`flipping-mvp-acceptance-20261124T105757.jsonl` и
+`flipping-mvp-acceptance-20261124T110830.jsonl`. Результаты
+Telegram-панели сохранены в
+`3_run/data/secure-bot/flipping-stage3-phone-acceptance.json`.
+Для воспроизведения последней ограниченной серии на HOME-PC из
+`3_run` используется команда, указанная ниже.
+
+```powershell
+& ./.venv/Scripts/python.exe -m craft_hunter.flipping_acceptance --catalog-cycles 0 --screen-cycles 2 --screen-pages 6 --seconds 200
+```
