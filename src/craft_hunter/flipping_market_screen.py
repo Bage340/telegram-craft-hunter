@@ -9,6 +9,7 @@ from uuid import UUID
 from .flipping_sources import Page
 from .flipping_valuation import assess, best_paper_route, make_policy
 from .market_comparisons import ComparisonIndex, best_comparison, hierarchical_floor
+from .market_funnel import BID, RESALE, MarketFunnel
 from .market_history import DAY
 from .markets import FeeSchedule
 from .portals_catalog import PAUSE_REASONS
@@ -69,10 +70,12 @@ class MarketScreen:
         self.bid = Counter()
         self.resale = Counter()
         self.rejections = Counter()
+        self.funnel = MarketFunnel()
         self.seen = set()
         self.best = {}
         self.sample_type = "ask"
         self.by_sample = Counter()
+        self.input_by_collection = defaultdict(Counter)
         self.resale_evidence = Counter()
         self.history_visited = set()
         self.focused_history = {}
@@ -163,8 +166,28 @@ class MarketScreen:
     async def _focused_history(self):
         if self.keep_scanning and not self.keep_scanning():
             return ""
-        ordered = sorted(self.focused_history.items(), reverse=True, key=lambda row: row[1][0])
         now = time.time()
+        resumed = {}
+        if self.listing_store is not None:
+            for collection, filters, progress in self.sales.pending_focused_reads(now):
+                if not self.listing_store.active_collection(collection):
+                    continue
+                for level, names in FOCUS_LEVELS.items():
+                    if set(filters) == {TRAIT_KEYS[name] for name in names}:
+                        attributes = tuple(
+                            sorted((name, filters[TRAIT_KEYS[name]]) for name in names)
+                        )
+                        order = (False, 0, False, progress[2], 0, 0)
+                        resumed[(collection, attributes)] = order, filters, progress, level
+                        break
+        ordered = list(resumed.items())
+        ordered.extend(
+            sorted(
+                ((key, item) for key, item in self.focused_history.items() if key not in resumed),
+                reverse=True,
+                key=lambda row: row[1][0],
+            )
+        )
         for (collection, attributes), (_, filters, progress, level) in ordered[:12]:
             reserved = self.sales.reserve_focused_read(collection, filters, now)
             if reserved is None:
@@ -290,6 +313,18 @@ class MarketScreen:
             saved = verified = joined
             keep_cursor = joined.next_cursor
             self.counts["history_refreshed_chains"] += 1
+        reads_at = time.time()
+        verified_quotes = (
+            q
+            for q in result.quotes
+            if q.currency == "GRAM"
+            and q.unit_price_verified
+            and q.source_at is not None
+            and reads_at - 30 * DAY <= q.source_at <= reads_at
+        )
+        independent = self.sales.independent_new_gifts(collection, verified_quotes, reads_at)
+        self.sales.record_history_yield(collection, independent)
+        self.counts["history_new_independent"] += independent
         self.counts["history_new"] += self.sales.record(
             "portals",
             collection,
@@ -310,11 +345,14 @@ class MarketScreen:
     async def page(self, collection, quotes, zero_commission, *, sample="ask"):
         self.sample_type = sample
         candidates = []
+        inputs = self.input_by_collection[collection]
         for quote in quotes:
             if quote.native_id in self.seen:
                 continue
             self.seen.add(quote.native_id)
+            inputs["discovered"] += 1
             if self.filters and not self.filters(quote):
+                inputs["filtered"] += 1
                 self.rejections["FILTERED"] += 1
                 continue
             candidates.append(quote)
@@ -388,6 +426,7 @@ class MarketScreen:
         self.local_seconds += time.perf_counter() - local_start
         pause = await self._check_resale_candidate(assessments, bids, rate)
         accepted, decisions = [], []
+        inputs["assessed"] += len(assessments)
         for assessment in assessments:
             assessment = replace(
                 assessment,
@@ -395,16 +434,19 @@ class MarketScreen:
                 resale=replace(assessment.resale, result=self._tier(assessment.resale.result)),
             )
             self._record(assessment)
+            checked = self.funnel.record_assessment(assessment, now)
             priority, route = best_paper_route(assessment)
             decisions.extend(self._decisions(assessment, route, now))
             if self.notify and route:
-                accepted.append((priority, assessment))
+                accepted.append((priority, assessment, checked[BID if route == "BID" else RESALE]))
         self.sales.record_market_decisions(decisions)
-        for _, assessment in sorted(accepted, key=lambda pair: pair[0], reverse=True):
+        for _, assessment, eligible in sorted(accepted, key=lambda pair: pair[0], reverse=True):
             if self.keep_scanning and not self.keep_scanning():
                 break
             if not pause:
-                await self.notify(self, assessment)
+                outcome = await self.notify(self, assessment)
+                if outcome:
+                    self.funnel.finish(eligible, outcome)
         return pause
 
     async def _check_resale_candidate(self, assessments, bids, rate):
@@ -445,6 +487,17 @@ class MarketScreen:
         self.counts["resale_competition_checks"] += 1
         return pause
 
+    def queue_watch_reviews(self, now):
+        if not self.watchlist_enabled or self.listing_store is None:
+            return
+        for listing, collection, reviewed_at in self.sales.due_watch_reviews(now):
+            if listing in self.seen:
+                continue
+            queued = self.listing_store.queue_watch_review(listing, collection, now)
+            if queued is not None:
+                self.sales.mark_watch_queued(listing, reviewed_at, now)
+                self.counts["watchlist_rechecks_queued"] += queued
+
     def _decisions(self, assessment, route, now):
         ask = assessment.ask
         best = best_comparison(assessment.comparisons)
@@ -470,7 +523,12 @@ class MarketScreen:
             }
             decisions.append(self._decision_row(ask, category, payload))
         floor = hierarchical_floor(assessment.comparisons)
-        if not route and floor is not None and ask.price < floor and not entry_blocker(ask, now):
+        watching = (
+            not route and floor is not None and ask.price < floor and not entry_blocker(ask, now)
+        )
+        if self.watchlist_enabled:
+            self.sales.retain_watch_review(ask, now, watching=watching)
+        if watching:
             self.watchlist_counts[level] += 1
             if self.watchlist_enabled:
                 payload = {
@@ -546,6 +604,15 @@ class MarketScreen:
             "resale_evidence": dict(self.resale_evidence),
             "comparison_levels": dict(self.comparison_levels),
             "focused_reads": self.focused_records,
+            "history_yield": self.sales.history_yields(),
+            "funnel": self.funnel.summary(),
+            "screen_input": {
+                collection: {
+                    **counts,
+                    "not_assessed": counts["discovered"] - counts["filtered"] - counts["assessed"],
+                }
+                for collection, counts in self.input_by_collection.items()
+            },
             "watchlist": {
                 "candidates": sum(self.watchlist_counts.values()),
                 "by_level": dict(self.watchlist_counts),

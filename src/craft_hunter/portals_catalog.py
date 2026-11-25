@@ -291,7 +291,24 @@ class ListingStore:
         else:
             self.db.execute("DELETE FROM listing_priority WHERE listing=?", (quote.native_id,))
 
-    def claim_priority(self, now, exclude, predicate, *, allow_events=False):
+    def queue_watch_review(self, listing, collection, now):
+        with self.db:
+            found = self.db.execute(
+                "SELECT 1 FROM market_listings m JOIN market_collections c ON c.id=m.collection "
+                "WHERE m.id=? AND m.collection=? AND c.active=1 AND m.last_seen BETWEEN ? AND ?",
+                (listing, collection, now - 3600, now),
+            ).fetchone()
+            if found is None:
+                return None
+            return (
+                self.db.execute(
+                    "INSERT OR IGNORE INTO listing_priority VALUES(?,?,?,?,?)",
+                    (listing, now, now + PRIORITY_TTL, 0, 0),
+                ).rowcount
+                == 1
+            )
+
+    def claim_priority(self, now, exclude, predicate, *, allow_events=False, allow_watchlist=False):
         with self.db:
             self.db.execute("DELETE FROM listing_priority WHERE expires<=?", (now,))
             self.db.execute("DELETE FROM portals_price_hints WHERE expires<=?", (now,))
@@ -301,6 +318,7 @@ class ListingStore:
                    JOIN market_listings m ON m.id=p.listing
                    JOIN market_collections c ON c.id=m.collection
                    WHERE c.active=1 AND p.retry<=? AND p.observed<=?
+                     AND (? OR p.priority>0)
                    UNION ALL
                    SELECT h.listing,h.collection,h.observed,m.quote,h.priority,
                           h.source_at,h.price FROM portals_price_hints h
@@ -310,7 +328,7 @@ class ListingStore:
                      AND (m.collection IS NULL OR m.collection=h.collection)
                      AND (h.retry>0 OR m.last_seen IS NULL OR m.last_seen<h.source_at)
                    ORDER BY 5 DESC,3 DESC,1""",
-                (now, now, allow_events, now, now),
+                (now, now, allow_watchlist, allow_events, now, now),
             )
             for listing, collection, observed, data, _, event_at, price in candidates:
                 if listing in exclude or (
@@ -348,13 +366,13 @@ class ListingStore:
             )
             self.price_updates.finish(listing, observed)
 
-    def pending_priorities(self, now, *, allow_events=False):
+    def pending_priorities(self, now, *, allow_events=False, allow_watchlist=False):
         return self.db.execute(
             """SELECT count(*) FROM (
                  SELECT p.listing FROM listing_priority p
                  JOIN market_listings m ON m.id=p.listing
                  JOIN market_collections c ON c.id=m.collection
-                 WHERE c.active=1 AND p.expires>?
+                 WHERE c.active=1 AND p.expires>? AND (? OR p.priority>0)
                  UNION
                  SELECT h.listing FROM portals_price_hints h
                  JOIN market_collections c ON c.id=h.collection
@@ -363,7 +381,7 @@ class ListingStore:
                    AND (m.collection IS NULL OR m.collection=h.collection)
                    AND (h.retry>0 OR m.last_seen IS NULL OR m.last_seen<h.source_at)
                )""",
-            (now, allow_events, now),
+            (now, allow_watchlist, allow_events, now),
         ).fetchone()[0]
 
     def _record_price_episode(self, quote):
@@ -452,10 +470,11 @@ def _watch_priority(quotes):
 async def _priority_read(source, store, screen, claim, clock, keep_scanning):
     listing, collection, observed = claim.listing, claim.collection, claim.observed
     snapshot = await source.detail(collection, listing)
+    checked_at = clock()
     if snapshot.reason in PAUSE_REASONS:
         wait = 30 if snapshot.reason == "rate_limited" else 300
         store.pause(max(clock() + wait, snapshot.retry_at))
-        return snapshot, "", snapshot.reason
+        return snapshot, "", snapshot.reason, checked_at
     if snapshot.status == "empty":
         store.finish_priority(listing, observed)
     elif snapshot.status == "ok" and len(snapshot.quotes) == 1:
@@ -469,8 +488,8 @@ async def _priority_read(source, store, screen, claim, clock, keep_scanning):
                 store.pause(clock() + 30)
             elif not keep_scanning or keep_scanning():
                 store.finish_priority(listing, max(observed, quote.observed_at))
-            return snapshot, kind, pause
-    return snapshot, "", ""
+            return snapshot, kind, pause, checked_at
+    return snapshot, "", "", checked_at
 
 
 async def _price_update_read(source, store, clock):
@@ -496,7 +515,11 @@ async def _price_update_read(source, store, clock):
 def _event_detail_stats(claim, snapshot, kind, checked_at):
     if claim.event_at is None:
         return {}
-    counts = {"exact_checked": 1, "event_to_detail_s": round(checked_at - claim.event_at, 3)}
+    counts = {
+        "exact_checked": 1,
+        "event_to_detail_s": round(checked_at - claim.event_at, 3),
+        "observed_to_detail_s": round(checked_at - claim.observed, 3),
+    }
     if not kind:
         counts["exact_unavailable"] = 1
         return counts
@@ -608,16 +631,28 @@ async def scan_catalog(
             priority_watch
             and page_budget >= 2
             and screen is not None
+            and getattr(screen, "watchlist_enabled", False)
+            and (not keep_scanning or keep_scanning())
+        ):
+            screen.queue_watch_reviews(clock())
+        if (
+            priority_watch
+            and page_budget >= 2
+            and screen is not None
             and (not keep_scanning or keep_scanning())
             and (
                 claim := store.claim_priority(
-                    clock(), screen.seen, screen.filters, allow_events=price_update_watch
+                    clock(),
+                    screen.seen,
+                    screen.filters,
+                    allow_events=price_update_watch,
+                    allow_watchlist=getattr(screen, "watchlist_enabled", False),
                 )
             )
         ):
             page_budget -= 1
             priority_checked += 1
-            snapshot, outcome, pause = await _priority_read(
+            snapshot, outcome, pause, checked_at = await _priority_read(
                 source, store, screen, claim, clock, keep_scanning
             )
             calls.append(
@@ -629,7 +664,7 @@ async def scan_catalog(
                     "rows": snapshot.rows,
                 }
             )
-            price_updates.update(_event_detail_stats(claim, snapshot, outcome, clock()))
+            price_updates.update(_event_detail_stats(claim, snapshot, outcome, checked_at))
             if outcome:
                 scanned.add(claim[1])
                 changes[outcome] += 1
@@ -702,7 +737,11 @@ async def scan_catalog(
         "price_drops": changes["price_drop"],
         "priority_checked": priority_checked,
         "priority_pending": (
-            store.pending_priorities(clock(), allow_events=price_update_watch)
+            store.pending_priorities(
+                clock(),
+                allow_events=price_update_watch,
+                allow_watchlist=getattr(screen, "watchlist_enabled", False),
+            )
             if priority_watch
             else 0
         ),

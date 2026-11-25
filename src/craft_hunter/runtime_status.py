@@ -6,6 +6,34 @@ import time
 
 from .paths import project_root
 
+HEARTBEAT_TTL = 120
+ACTIVE_SCAN_STATUSES = {"SCANNING", "SCANNER_STALLED", "DRAINING"}
+
+
+def _age(now, at):
+    return round(now - at, 1) if type(at) in {float, int} and 0 < at <= now else None
+
+
+def flipping_summary(state, *, now):
+    health = state("flipping_health", {})
+    monitor = state("flipping_monitor", {})
+    heartbeat = _age(now, monitor.get("heartbeat_at"))
+    status = health.get("status", "unknown")
+    if status != "STOPPED" and (heartbeat is None or heartbeat > HEARTBEAT_TTL):
+        status = "stale_or_stopped"
+    active = monitor.get("in_flight_since") if status in ACTIVE_SCAN_STATUSES else None
+    return {
+        "status": status,
+        "reason": health.get("reason"),
+        "heartbeat_age_seconds": heartbeat,
+        "active_cycle_age_seconds": _age(now, active),
+        "last_live_cycle_at": state("flipping_last_success", None),
+        "retry_after_seconds": max(0, round(monitor.get("retry_at", 0) - now, 1)),
+        "counters": monitor.get("counters", {}),
+        "resources": monitor.get("resources", {}),
+        "sources": monitor.get("sources", {}),
+    }
+
 
 def main():
     path = project_root() / "data/secure-bot/bot.sqlite3"
@@ -14,16 +42,22 @@ def main():
         return
     db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
     try:
-        row = db.execute("SELECT value FROM state WHERE key='control_listener_health'").fetchone()
-        health = json.loads(row[0]) if row else {}
+
+        def state(key, default):
+            row = db.execute("SELECT value FROM state WHERE key=?", (key,)).fetchone()
+            return json.loads(row[0]) if row else default
+
+        now = time.time()
+        health = state("control_listener_health", {})
         at = health.get("at")
-        fresh = isinstance(at, (float, int)) and 0 <= time.time() - at <= 120
+        fresh = isinstance(at, (float, int)) and 0 <= now - at <= HEARTBEAT_TTL
         print(
             json.dumps(
                 {
                     "status": health.get("status", "unknown") if fresh else "stale_or_stopped",
-                    "heartbeat_age_seconds": round(time.time() - at, 1) if at else None,
+                    "heartbeat_age_seconds": _age(now, at),
                     "craft_monitor": "separate_bounded_command",
+                    "flipping": flipping_summary(state, now=now),
                 }
             )
         )

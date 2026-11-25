@@ -7,6 +7,7 @@ import sqlite3
 from dataclasses import dataclass
 from decimal import Decimal
 from statistics import median
+from time import time
 
 from .markets import Quote
 from .valuation import classify_number
@@ -97,6 +98,16 @@ class SaleStore:
                 source_at REAL NOT NULL, received_at REAL NOT NULL,
                 amount TEXT NOT NULL, traits TEXT NOT NULL, unit_verified INTEGER NOT NULL,
                 PRIMARY KEY(market,event_id));
+            CREATE TABLE IF NOT EXISTS sales_frozen_receipts(
+                market TEXT NOT NULL, event_id TEXT NOT NULL, identity_quality TEXT NOT NULL,
+                collection TEXT NOT NULL, currency TEXT NOT NULL, gift TEXT NOT NULL,
+                source_at REAL NOT NULL, received_at REAL NOT NULL,
+                amount TEXT NOT NULL, traits TEXT NOT NULL, gift_number INTEGER,
+                first_verification INTEGER NOT NULL,
+                PRIMARY KEY(market,event_id)
+            );
+            CREATE INDEX IF NOT EXISTS frozen_receipts_collection
+                ON sales_frozen_receipts(collection,received_at);
             CREATE INDEX IF NOT EXISTS completed_sales_window
                 ON completed_sales(market,collection,currency,source_at);
             CREATE TABLE IF NOT EXISTS sales_checkpoints(
@@ -112,6 +123,10 @@ class SaleStore:
             );
             CREATE TABLE IF NOT EXISTS sales_backfill_attempt(
                 collection TEXT PRIMARY KEY, last_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS sales_history_yield(
+                collection TEXT PRIMARY KEY, pages INTEGER NOT NULL,
+                independent_new INTEGER NOT NULL
             );
             CREATE TABLE IF NOT EXISTS sales_head_refresh_attempt(
                 collection TEXT PRIMARY KEY, last_at REAL NOT NULL
@@ -134,6 +149,10 @@ class SaleStore:
                 market TEXT NOT NULL, listing TEXT NOT NULL, category TEXT NOT NULL,
                 observed REAL NOT NULL, basis TEXT NOT NULL,
                 PRIMARY KEY(market,listing,category,observed)
+            );
+            CREATE TABLE IF NOT EXISTS watchlist_reviews(
+                listing TEXT PRIMARY KEY, collection TEXT NOT NULL,
+                model TEXT NOT NULL, reviewed_at REAL NOT NULL
             );
             CREATE TABLE IF NOT EXISTS sales_verified_coverage(
                 market TEXT NOT NULL, scope TEXT NOT NULL, oldest REAL NOT NULL,
@@ -181,9 +200,33 @@ class SaleStore:
             """SELECT p.collection FROM sales_portals_chain p
                JOIN sales_checkpoints s ON p.collection=s.scope AND s.market='portals'
                LEFT JOIN sales_backfill_attempt b ON p.collection=b.collection
+               LEFT JOIN sales_history_yield y ON p.collection=y.collection
                WHERE p.checkpoint!='{}'
-               ORDER BY b.last_at NULLS FIRST,p.collection"""
+               ORDER BY CAST(b.last_at/900 AS INTEGER) NULLS FIRST,
+                        1.0*y.independent_new/y.pages DESC NULLS LAST,b.last_at,p.collection"""
         ).fetchall()
+
+    def record_history_yield(self, collection, independent_new):
+        with self.db:
+            self.db.execute(
+                """INSERT INTO sales_history_yield VALUES(?,1,?) ON CONFLICT(collection)
+                   DO UPDATE SET pages=pages+1,
+                       independent_new=independent_new+excluded.independent_new""",
+                (collection, independent_new),
+            )
+
+    def history_yields(self):
+        return {
+            collection: {
+                "pages": pages,
+                "new_independent": added,
+                "per_page": round(added / pages, 2),
+            }
+            for collection, pages, added in self.db.execute(
+                "SELECT collection,pages,independent_new FROM sales_history_yield "
+                "ORDER BY collection"
+            )
+        }
 
     def due_coverage_refresh(self, now, *, has_backfill):
         if has_backfill:
@@ -225,6 +268,20 @@ class SaleStore:
             return 0, (), 1.0, "new"
         offset, tail, requests, independent, status = row
         return offset, tuple(json.loads(tail)), independent / requests, status
+
+    def pending_focused_reads(self, now):
+        rows = self.db.execute(
+            """SELECT p.scope,p.offset,p.tail,p.requests,p.independent_new,p.status
+               FROM sales_focused_progress p JOIN sales_focused_reads r ON r.scope=p.scope
+               WHERE p.offset>0 AND r.at>? AND r.at<=?
+               ORDER BY CAST(r.at/900 AS INTEGER),
+                        1.0*p.independent_new/p.requests DESC,r.at LIMIT 12""",
+            (now - DAY, now - 1800),
+        )
+        return [
+            (*json.loads(scope), (offset, tuple(json.loads(tail)), added / requests, status))
+            for scope, offset, tail, requests, added, status in rows
+        ]
 
     def record_focused_progress(self, collection, traits, *, offset, tail, added, status):
         with self.db:
@@ -307,6 +364,21 @@ class SaleStore:
                     (market, scope),
                 )
                 reset_cursor, phase, chain = True, (0, False), {}
+            if market == "portals":
+                verified = [row for row in rows if row[10]]
+                received = time()
+                self.db.executemany(
+                    """INSERT OR IGNORE INTO sales_frozen_receipts
+                       SELECT ?,?,?,?,?,?,?,?,?,?,?, NOT EXISTS (
+                           SELECT 1 FROM completed_sales
+                           WHERE market=? AND event_id=? AND unit_verified=1
+                       )""",
+                    (
+                        row[:7] + (received,) + row[8:10] + row[11:] + row[:2]
+                        for row in verified
+                        if row[6] <= received
+                    ),
+                )
             before = self.db.total_changes
             self.db.executemany(
                 "INSERT INTO completed_sales VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
@@ -319,7 +391,7 @@ class SaleStore:
                     "UPDATE completed_sales SET unit_verified=1, traits=?, "
                     "gift_number=coalesce(?,gift_number) "
                     "WHERE market=? AND event_id=? AND (unit_verified=0 OR gift_number IS NULL)",
-                    [(row[9], row[11], row[0], row[1]) for row in rows if row[10]],
+                    [(row[9], row[11], row[0], row[1]) for row in verified],
                 )
             if oldest is not None:
                 self.db.execute(
@@ -402,6 +474,39 @@ class SaleStore:
             )
             self.db.execute(
                 "DELETE FROM sales_replay_generation WHERE market=? AND scope=?", (market, scope)
+            )
+
+    def retain_watch_review(self, quote, now, *, watching):
+        model = dict(quote.attributes).get("model")
+        with self.db:
+            if watching and model:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO watchlist_reviews VALUES(?,?,?,?)",
+                    (quote.native_id, quote.collection_id, model, now),
+                )
+            else:
+                self.db.execute("DELETE FROM watchlist_reviews WHERE listing=?", (quote.native_id,))
+
+    def due_watch_reviews(self, now):
+        with self.db:
+            self.db.execute("DELETE FROM watchlist_reviews WHERE reviewed_at<=?", (now - 3600,))
+        return self.db.execute(
+            """SELECT w.listing,w.collection,w.reviewed_at FROM watchlist_reviews w
+                WHERE w.reviewed_at<=? AND EXISTS (
+                    SELECT 1 FROM sales_frozen_receipts s WHERE s.market='portals'
+                    AND s.collection=w.collection AND s.currency='GRAM' AND s.first_verification=1
+                    AND s.gift!=w.listing AND s.source_at BETWEEN ? AND ?
+                    AND s.received_at>w.reviewed_at AND s.received_at<=?
+                    AND json_extract(s.traits,'$.model')=w.model
+                ) ORDER BY w.reviewed_at,w.listing LIMIT 8""",
+            (now, now - 30 * DAY, now, now),
+        ).fetchall()
+
+    def mark_watch_queued(self, listing, reviewed_at, now):
+        with self.db:
+            self.db.execute(
+                "UPDATE watchlist_reviews SET reviewed_at=? WHERE listing=? AND reviewed_at=?",
+                (now, listing, reviewed_at),
             )
 
     def record_market_decisions(self, rows):
