@@ -13,6 +13,7 @@ from .markets import Quote
 from .valuation import classify_number
 
 DAY = 86400
+DISPLAY_SALE_DAYS = (7, 30)
 TRAITS = ("model", "backdrop", "symbol")
 
 
@@ -517,38 +518,57 @@ class SaleStore:
                 )
 
     def verified_sample(self, market, *, now):
-        total, collections, distinct = self.db.execute(
-            "SELECT count(*),count(DISTINCT collection),count(DISTINCT gift) FROM completed_sales "
+        starts = {days: now - days * DAY for days in (7, 14, 30)}
+        counts = dict.fromkeys(starts, 0)
+        gifts = {days: set() for days in starts}
+        collections = {days: set() for days in starts}
+        totals = dict.fromkeys(DISPLAY_SALE_DAYS, Decimal(0))
+        currencies = {days: set() for days in DISPLAY_SALE_DAYS}
+        rows = self.db.execute(
+            "SELECT source_at,gift,collection,currency,amount FROM completed_sales "
             "WHERE market=? AND unit_verified=1 AND source_at BETWEEN ? AND ?",
             (market, now - 30 * DAY, now),
-        ).fetchone()
+        )
+        for stamp, gift, collection, currency, amount in rows:
+            price = Decimal(amount)
+            for days, start in starts.items():
+                if stamp < start:
+                    continue
+                counts[days] += 1
+                gifts[days].add(gift)
+                collections[days].add(collection)
+                if days in totals:
+                    totals[days] += price
+                    currencies[days].add(currency)
         observed = {
-            str(days): self.db.execute(
-                "SELECT count(*),count(DISTINCT gift),count(DISTINCT collection) "
-                "FROM completed_sales WHERE market=? AND unit_verified=1 "
-                "AND source_at BETWEEN ? AND ?",
-                (market, now - days * DAY, now),
-            ).fetchone()
-            for days in (7, 14)
+            str(days): {
+                "sales": counts[days],
+                "gifts": len(gifts[days]),
+                "collections": len(collections[days]),
+            }
+            for days in starts
         }
-        observed["30"] = (total, distinct, collections)
+        for days in DISPLAY_SALE_DAYS:
+            units = currencies[days]
+            currency = next(iter(units)) if len(units) == 1 else None
+            observed[str(days)].update(
+                currency=currency,
+                average_price=str(totals[days] / counts[days]) if currency else None,
+            )
         windows = {
             str(days): self.db.execute(
                 "SELECT count(*) FROM sales_verified_coverage WHERE market=? "
                 "AND oldest<=? AND newest BETWEEN ? AND ?",
-                (market, now - days * DAY, now - 300, now),
+                (market, start, now - 300, now),
             ).fetchone()[0]
-            for days in (7, 14, 30)
+            for days, start in starts.items()
         }
         return {
-            "verified_sales_30d": total,
-            "distinct_gifts_sold_30d": distinct,
-            "collections_with_sales": collections,
+            "verified_sales_30d": counts[30],
+            "distinct_gifts_sold_30d": len(gifts[30]),
+            "collections_with_sales": len(collections[30]),
             "covered_collections": windows,
-            "observed_windows": {
-                days: {"sales": counts[0], "gifts": counts[1], "collections": counts[2]}
-                for days, counts in observed.items()
-            },
+            "observed_windows": observed,
         }
 
     def coverage(self, market, scope, *, verified=False):

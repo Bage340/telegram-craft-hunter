@@ -11,7 +11,8 @@ from craft_hunter import flipping_cards
 from craft_hunter.flipping_alerts import OpportunityPublisher
 from craft_hunter.flipping_market_screen import MarketScreen
 from craft_hunter.flipping_valuation import assess, make_policy
-from craft_hunter.market_history import SaleWindow
+from craft_hunter.market_comparisons import ComparisonIndex
+from craft_hunter.market_history import DAY, SaleWindow
 from craft_hunter.markets import FeeSchedule, MarketSnapshot, Quote
 from craft_hunter.portals_listing import PORTALS_SHARE_SOURCE, portals_share_url
 from craft_hunter.purchase import Audience, PortalsPurchase, PurchaseCoordinator
@@ -156,11 +157,16 @@ def test_positive_fixture_delivers_one_signed_route_and_rechecks_exit(
             assert len(router.cards) == 1 and source.wallet_reads == 0
             assert screen.counts["cards_sent"] == 1
             caption, photo, markup = router.cards[0]
+            assert "14д" not in caption
             if strategy == "TRADE":
-                assert "T1 · MARKET FLIP" in caption and "мед. 21" in caption
-                assert "Резерв" in caption and "Q1–Q3" in caption and "30д:" in caption
+                assert "T1 · MARKET FLIP" in caption
+                assert "Резерв" in caption and "Q1–Q3" in caption
+                assert "7д: 12 продаж · ср. 22 GRAM · мед. 21" in caption
+                assert "30д: 12 продаж · ср. 22 GRAM · мед. 21" in caption
             else:
-                assert "T1 · INSTANT BID" in caption and "мед. 18" in caption
+                assert "T1 · INSTANT BID" in caption
+                assert "7д (част.): 10 продаж · ср. 18 GRAM · мед. 18" in caption
+                assert "30д: нет данных" in caption
             assert photo == b"image-fixture"
             buy, link = markup["inline_keyboard"][0]
             assert link["url"] == ask.exact_url
@@ -352,7 +358,38 @@ def test_trade_caption_labels_exact_comparisons_and_honors_utf16_budget():
     )
     assert len(text.encode("utf-16-le")) <= 2048
     assert "MARKET FLIP" in text and "A · точные" in text
-    assert all(f"{days}д · 37 продаж / 13 нез." in text for days in (7, 14, 30))
+    assert "7д · 37 продаж / 13 нез." in text
+    assert "30д · 37 продаж / 13 нез." in text
+    assert "14д" not in text
     assert "комиссия" in text and "Резерв" in text and "ROI" in text and "UTC" in text
     assert "B ·" not in text
     assert markup["inline_keyboard"][0][1]["url"] == ask.exact_url
+
+
+def test_exact_card_averages_sales_while_valuation_keeps_independent_gift_prices():
+    now = 50 * DAY
+    traits = {"model": "A", "backdrop": "Black", "symbol": "B"}
+    ask = Quote(
+        "portals",
+        COL,
+        "ask",
+        Decimal(10),
+        "GRAM",
+        now,
+        gift_number=8621,
+        attributes=tuple(traits.items()),
+    )
+    rows = (
+        (now - DAY, Decimal(4), traits, "NATIVE_ID", 8731, "first-gift"),
+        (now - 4 * DAY, Decimal(10), traits, "NATIVE_ID", 8731, "first-gift"),
+        (now - 18 * DAY, Decimal(22), traits, "NATIVE_ID", 8327, "second-gift"),
+    )
+    comparisons = ComparisonIndex(rows, now=now).profile(ask)
+
+    caption, _ = flipping_cards.card(ask, (), "key", now=now, comparisons=comparisons)
+
+    assert "7д · 2 продаж / 1 нез. · ср. 7 GRAM · мед. 4" in caption
+    assert "30д · 3 продаж / 2 нез. · ср. 12 GRAM · мед. 13" in caption
+    assert "14д" not in caption
+    exact = {row.days: row for row in comparisons if row.level == "A"}
+    assert (exact[7].mean, exact[14].sales, exact[30].mean) == (Decimal(4), 2, Decimal(13))

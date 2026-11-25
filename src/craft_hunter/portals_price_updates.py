@@ -17,6 +17,7 @@ OVERLAP = 4
 PAGE_STEP = PAGE_SIZE - OVERLAP
 MAX_OFFSET = PAGE_STEP * 4
 SEEN_TTL = 86400
+MAX_FUTURE_HINT_SECONDS = 60
 
 
 @dataclass(frozen=True)
@@ -47,6 +48,7 @@ class PriceUpdatePage:
     contiguous: bool = False
     retry_at: float = 0
     unexpected_actions: int = 0
+    deferred_clock: int = 0
 
 
 class PriorityClaim(NamedTuple):
@@ -88,7 +90,7 @@ def _event(row, now):
     if row.get("currency", "GRAM") != "GRAM" or nft.get("currency", "GRAM") != "GRAM":
         raise ValueError("Unverified Portals currency")
     stamp = _timestamp(row.get("created_at"))
-    if stamp is None or not isfinite(stamp) or not 0 < stamp <= now:
+    if stamp is None or not isfinite(stamp) or not 0 < stamp <= now + MAX_FUTURE_HINT_SECONDS:
         raise ValueError("Invalid Portals price action timestamp")
     old, price = _bounded_price(row.get("old_price")), _bounded_price(row.get("amount"))
     identity = f"{listing}:{collection}:{stamp:.6f}:{_price_key(old)}:{_price_key(price)}"
@@ -109,7 +111,8 @@ def decode_price_updates(payload, *, now):
             unexpected_actions += not isinstance(row, dict) or row.get("type") != "price_update"
     keys = {event.key for event in events}
     ordered = all(a.source_at >= b.source_at for a, b in zip(events, events[1:], strict=False))
-    contiguous = not rejected and len(keys) == len(events) and ordered
+    deferred = sum(event.source_at > now for event in events)
+    contiguous = not (rejected or deferred) and len(keys) == len(events) and ordered
     return PriceUpdatePage(
         "ok" if rows else "empty",
         tuple(events),
@@ -118,6 +121,7 @@ def decode_price_updates(payload, *, now):
         rejected,
         contiguous,
         unexpected_actions=unexpected_actions,
+        deferred_clock=deferred,
     )
 
 
@@ -210,6 +214,7 @@ class PriceUpdateFeed:
             "rows": page.rows,
             "rejected": page.rejected,
             "unexpected_actions": page.unexpected_actions,
+            "deferred_clock": page.deferred_clock,
             "drops": sum(event.drop for event in page.events),
             "unique_events": 0,
             "duplicate_events": 0,
@@ -275,8 +280,9 @@ class PriceUpdateFeed:
             return "queued"
         return "covered_by_snapshot" if event.drop and covered else ""
 
-    def finish(self, listing, observed):
+    def finish(self, listing, observed, checked_at):
         self.db.execute(
-            "UPDATE portals_price_hints SET priority=0 WHERE listing=? AND observed<=?",
-            (listing, observed),
+            "UPDATE portals_price_hints SET priority=0 "
+            "WHERE listing=? AND observed<=? AND source_at<=?",
+            (listing, observed, checked_at),
         )

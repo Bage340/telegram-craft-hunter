@@ -7,7 +7,7 @@ from dataclasses import asdict, replace
 from uuid import UUID
 
 from .flipping_sources import Page
-from .flipping_valuation import assess, best_paper_route, make_policy
+from .flipping_valuation import assess, best_paper_route, historical_downside, make_policy
 from .market_comparisons import ComparisonIndex, best_comparison, hierarchical_floor
 from .market_funnel import BID, RESALE, MarketFunnel
 from .market_history import DAY
@@ -83,6 +83,7 @@ class MarketScreen:
         self.competition_available = True
         self.watchlist_enabled = watchlist_enabled
         self.comparison_levels = Counter()
+        self.model_watchlist = Counter()
         self.watchlist_counts = Counter()
         self.watchlist_recent = deque(maxlen=3)
         self.local_seconds = 0.0
@@ -399,6 +400,9 @@ class MarketScreen:
             if self.listing_store
             else {}
         )
+        model_asks = self.listing_store.model_asks(collection, now) if self.listing_store else None
+        if model_asks is not None:
+            self.listing_store.record_model_floors(model_asks)
         windows_cache = {}
         assessments = []
         for ask in candidates:
@@ -436,7 +440,9 @@ class MarketScreen:
             self._record(assessment)
             checked = self.funnel.record_assessment(assessment, now)
             priority, route = best_paper_route(assessment)
-            decisions.extend(self._decisions(assessment, route, now))
+            model_context = model_asks.context_for(assessment.ask) if model_asks else None
+            self.counts["model_ask_context"] += model_context is not None
+            decisions.extend(self._decisions(assessment, route, now, model_context=model_context))
             if self.notify and route:
                 accepted.append((priority, assessment, checked[BID if route == "BID" else RESALE]))
         self.sales.record_market_decisions(decisions)
@@ -498,7 +504,7 @@ class MarketScreen:
                 self.sales.mark_watch_queued(listing, reviewed_at, now)
                 self.counts["watchlist_rechecks_queued"] += queued
 
-    def _decisions(self, assessment, route, now):
+    def _decisions(self, assessment, route, now, *, model_context=None):
         ask = assessment.ask
         best = best_comparison(assessment.comparisons)
         level = best.level if best else "NONE"
@@ -521,11 +527,15 @@ class MarketScreen:
                 "net": str(flow.profit),
                 "roi": str(flow.roi),
             }
+            if category == "MARKET FLIP" and (downside := historical_downside(assessment)):
+                payload["downside_net"] = str(downside.profit)
             decisions.append(self._decision_row(ask, category, payload))
         floor = hierarchical_floor(assessment.comparisons)
-        watching = (
-            not route and floor is not None and ask.price < floor and not entry_blocker(ask, now)
-        )
+        below_sales = floor is not None and ask.price < floor
+        below_model = bool(model_context and model_context.discounted)
+        watching = not route and (below_sales or below_model) and not entry_blocker(ask, now)
+        if watching and below_model:
+            self.model_watchlist[level] += 1
         if self.watchlist_enabled:
             self.sales.retain_watch_review(ask, now, watching=watching)
         if watching:
@@ -534,9 +544,14 @@ class MarketScreen:
                 payload = {
                     **base,
                     "gift": ask.telegram_reference or ask.gift_name or "Подарок",
-                    "reason": "Цена ниже квартиля · требуется проверка",
+                    "reason": (
+                        "Цена ниже квартиля · требуется проверка"
+                        if below_sales
+                        else "Цена ниже наблюдавшихся лотов модели"
+                    ),
                     "entry": str(ask.price),
-                    "reference": str(floor),
+                    "reference": str(floor if below_sales else model_context.floor),
+                    "sampled_model_asks": model_context.lots if model_context else 0,
                 }
                 self.watchlist_recent.appendleft(payload)
                 decisions.append(self._decision_row(ask, "WATCHLIST", payload))
@@ -618,6 +633,7 @@ class MarketScreen:
                 "by_level": dict(self.watchlist_counts),
                 "recent": list(self.watchlist_recent),
             },
+            "model_discount_watchlist": sum(self.model_watchlist.values()),
             "rejections": dict(self.rejections),
             "best": {
                 strategy: {

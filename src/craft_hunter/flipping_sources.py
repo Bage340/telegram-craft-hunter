@@ -137,7 +137,7 @@ class PortalsSource:
 
     def page(self, collection, side, cursor=None, *, period=None):
         offset = int(cursor or 0)
-        result = self.adapter.fetch(collection, side, now=time.time(), offset=offset, period=period)
+        result = self.adapter.fetch(collection, side, offset=offset, period=period)
         ok = result.status in {"ok", "empty"}
         terminal = ok and result.rows < 20
         follow = str(offset + 20) if ok and not terminal and offset + 20 <= 700 else None
@@ -176,11 +176,11 @@ class PortalsSource:
         return "ok", tuple(catalog.values())
 
     def market_head(self):
-        return self.adapter.fetch(None, "ask", now=time.time(), newest=True)
+        return self.adapter.fetch(None, "ask", newest=True)
 
     def listing_page(self, collection, cursor):
         offset = int(cursor or 0)
-        result = self.adapter.fetch(collection, "ask", now=time.time(), offset=offset, newest=True)
+        result = self.adapter.fetch(collection, "ask", offset=offset, newest=True)
         ok = result.status in {"ok", "empty"}
         terminal = ok and result.rows < 20
         follow = str(offset + 16) if ok and not terminal and offset + 16 <= 100_000 else None
@@ -191,7 +191,6 @@ class PortalsSource:
         result = self.adapter.fetch(
             collection,
             "trade",
-            now=time.time(),
             offset=offset,
             period="one_month",
             chronological=True,
@@ -232,7 +231,6 @@ class PortalsSource:
         return self.adapter.fetch(
             collection,
             "trade",
-            now=time.time(),
             period="one_month",
             chronological=True,
             trade_traits=traits,
@@ -240,13 +238,12 @@ class PortalsSource:
         )
 
     def scoped_asks(self, collection, traits):
-        return self.adapter.fetch(collection, "ask", now=time.time(), ask_traits=traits)
+        return self.adapter.fetch(collection, "ask", ask_traits=traits)
 
     def scoped_offers(self, collection, scope, *, limit=50):
         return self.adapter.fetch(
             collection,
             "bid",
-            now=time.time(),
             bid_scope=scope,
             book_limit=limit,
         )
@@ -268,7 +265,9 @@ class PortalsSource:
             return None
 
     def detail(self, collection, listing_id):
-        result = self.adapter.fetch(collection, "ask", now=time.time(), listing_id=listing_id)
+        result = self.adapter.fetch(collection, "ask", listing_id=listing_id)
+        if result.status == "empty" and result.rows:
+            return MarketSnapshot("portals", "unavailable", reason="detail_rows_unverified")
         if result.status == "ok" and (
             len(result.quotes) != 1 or result.quotes[0].native_id != listing_id
         ):
@@ -276,7 +275,7 @@ class PortalsSource:
         return result
 
     def fees(self, collection):
-        return self.adapter.fetch(collection, "config", now=time.time())
+        return self.adapter.fetch(collection, "config")
 
     def balance(self):
         try:

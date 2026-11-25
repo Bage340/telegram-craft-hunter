@@ -18,11 +18,13 @@ def listing_priority(quote, kind):
     floor = quote.market_floor
     floor_verified = money(floor, positive=True)
     near_floor = floor_verified and quote.price <= floor * Decimal("1.05")
-    model_rarity = trait_rarities(quote).get("model")
+    rarity = trait_rarities(quote)
+    model_rarity = rarity.get("model")
     backdrop = dict(quote.attributes).get("backdrop", "").casefold().strip()
     traits = 3 * (model_rarity is not None and model_rarity <= 10)
     traits += 2 * (backdrop in {"black", "onyx black"})
     traits += NUMBERS.get(classify_number(quote.gift_number, now=now).pattern_class, 0)
+    traits = min(8, traits + sum(rarity.get(key, 1000) <= 10 for key in ("backdrop", "symbol")))
     if kind == "price_drop":
         return 20 + 5 * near_floor + traits
     if kind != "new" or quote.source_at is None or not 0 <= now - quote.source_at <= PRIORITY_TTL:
