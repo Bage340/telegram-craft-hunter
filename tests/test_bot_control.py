@@ -1,11 +1,14 @@
 import asyncio
 from copy import deepcopy
+from decimal import Decimal
 
 import pytest
 
 from craft_hunter.bot_control import ControlError, ControlPanel
 from craft_hunter.dedicated_bot import BotIdentity
 from craft_hunter.forum import ForumRouter
+from craft_hunter.market_history import DAY, SaleStore
+from craft_hunter.markets import Quote
 from craft_hunter.storage import Store
 
 OWNER, BOT, CHAT = 11, 22, -1001234567890
@@ -338,6 +341,91 @@ def test_flipping_panel_validates_owner_filters_tiers_and_emergency_stop(tmp_pat
         assert paper.stopped and not worker.settings()[1]["enabled"]
         assert asyncio.run(panel.process_update(callback(5, "control:flip:4:resume"))) == "stale"
         assert paper.stopped
+
+
+@pytest.mark.parametrize(("older_currency", "monthly_mean"), [("GRAM", "0.3 GRAM"), ("TON", "н/д")])
+def test_flipping_panel_uses_verified_sales_with_comparable_currencies(
+    tmp_path, older_currency, monthly_mean
+):
+    from craft_hunter.flipping_worker import FlippingWorker
+    from craft_hunter.purchase import PurchaseCoordinator
+
+    now = 50 * DAY
+    fixtures = (
+        ("first", now - DAY, "0.1", "GRAM", True),
+        ("second", now - 7 * DAY, "0.2", "GRAM", True),
+        ("third", now - 30 * DAY, "0.6", older_currency, True),
+        ("unverified", now - DAY, "100", "GRAM", False),
+        ("too-old", now - 30 * DAY - 1, "100", "GRAM", True),
+        ("future", now + 1, "100", "GRAM", True),
+    )
+    sales = tuple(
+        Quote(
+            "portals",
+            "collection",
+            "trade",
+            Decimal(amount),
+            currency,
+            now,
+            native_id=gift,
+            source_at=stamp,
+            status="completed",
+            unit_price_verified=verified,
+        )
+        for gift, stamp, amount, currency, verified in fixtures
+    )
+    with SaleStore(tmp_path / "sales") as history:
+        assert history.record("portals", "collection", sales, cursor=None) == 6
+        history.cover_history_chain("portals", "collection", now - 30 * DAY, now)
+        corpus = history.verified_sample("portals", now=now)
+
+    assert corpus["observed_windows"]["14"]["sales"] == 2
+    assert corpus["observed_windows"]["7"]["average_price"] == "0.15"
+    if older_currency == "GRAM":
+        assert corpus["observed_windows"]["30"]["average_price"] == "0.3"
+    else:
+        assert corpus["observed_windows"]["30"]["average_price"] is None
+    with Store(tmp_path / "db") as store, PurchaseCoordinator(tmp_path / "paper") as paper:
+        worker = FlippingWorker(store, tmp_path / "market", paper)
+        store.set_state("flipping_last_scan", _flipping_sales_report(corpus))
+        content, _ = worker.panel()
+
+    assert "Продажи за 7 дн. 2 · ср. 0.15 GRAM · полный охват 1" in content
+    assert f"Продажи за 30 дн. 3 · ср. {monthly_mean} · полный охват 1" in content
+    assert "14 дн." not in content and "7/14/30" not in content
+
+
+def _flipping_sales_report(corpus):
+    return {
+        "markets": {
+            "portals": {
+                "available_collections": 1,
+                "checked_collections": 1,
+                "tracked_listings": 3,
+                "fresh_listings": 2,
+                "sales_corpus": corpus,
+            }
+        }
+    }
+
+
+@pytest.mark.parametrize("observed", [None, {"7": {"sales": 3}, "14": {"sales": 4}}])
+def test_flipping_panel_renders_legacy_sales_without_fabricating_averages(tmp_path, observed):
+    from craft_hunter.flipping_worker import FlippingWorker
+    from craft_hunter.purchase import PurchaseCoordinator
+
+    corpus = {"verified_sales_30d": 5, "covered_collections": {"7": 1, "14": 0, "30": 0}}
+    if observed is not None:
+        corpus["observed_windows"] = observed
+    with Store(tmp_path / "db") as store, PurchaseCoordinator(tmp_path / "paper") as paper:
+        worker = FlippingWorker(store, tmp_path / "market", paper)
+        store.set_state("flipping_last_scan", _flipping_sales_report(corpus))
+        content, _ = worker.panel()
+
+    weekly_count = 3 if observed else "н/д"
+    assert f"Продажи за 7 дн. {weekly_count} · ср. н/д · полный охват 1" in content
+    assert "Продажи за 30 дн. 5 · ср. н/д · полный охват 0" in content
+    assert "14 дн." not in content and "7/14/30" not in content
 
 
 def test_watchlist_toggle_is_owner_only_and_diagnostic(tmp_path):

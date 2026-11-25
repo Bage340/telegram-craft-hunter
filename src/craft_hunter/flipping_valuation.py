@@ -7,7 +7,7 @@ from .market_comparisons import ComparisonWindow
 from .market_history import SaleWindow
 from .markets import Quote
 from .portals_exit import ExitEstimate, entry_blocker, match_exit
-from .purchase import Cashflow
+from .purchase import Cashflow, cashflow, money
 from .resale_evidence import ResaleEvidence, estimate_resale, independent_matches
 from .resale_market import Competition
 from .valuation import (
@@ -156,6 +156,32 @@ def _resale(ask, gift, rate, windows, policy, now, competition):
         forecast=forecast,
         competition=competition,
         provisional_tier=provisional_tier,
+    )
+
+
+def historical_downside(assessment):
+    """Observed low-tail resale scenario, with the current route's fee and reserve."""
+    resale = assessment.resale
+    if (
+        resale.forecast is None
+        or resale.cashflow is None
+        or resale.exit_price is None
+        or not money(assessment.seller_rate)
+    ):
+        return None
+    exact = next(
+        (window for window in assessment.comparisons if window.level == "A" and window.days == 7),
+        None,
+    )
+    if exact is None or not exact.supported or not money(exact.price_low, positive=True):
+        return None
+    gross = min(exact.price_low, resale.exit_price)
+    return cashflow(
+        assessment.ask.price,
+        gross,
+        ZERO,
+        gross * assessment.seller_rate,
+        resale.forecast.risk_reserve,
     )
 
 

@@ -3,6 +3,7 @@
 import json
 import math
 import sqlite3
+import time
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
@@ -194,7 +195,7 @@ class PortalsAdapter:
         collection_id: str | None,
         side: Side,
         *,
-        now: float,
+        now: float | None = None,
         offset: int = 0,
         period: str | None = None,
         listing_id: str | None = None,
@@ -240,7 +241,7 @@ class PortalsAdapter:
             UUID(listing_id)
             if side != "ask":
                 raise ValueError("Invalid detail side")
-        if not math.isfinite(now):
+        if now is not None and not math.isfinite(now):
             raise ValueError("Invalid observation time")
         paths = {
             "ask": "/nfts/search",
@@ -278,6 +279,8 @@ class PortalsAdapter:
             response = self.read(paths[side], params)
         except (OSError, TimeoutError):
             return MarketSnapshot(self.market, "unavailable", reason="network_error")
+        if now is None:
+            now = time.time()
         if response.status != 200:
             reason = {429: "rate_limited", 403: "access_blocked", 401: "auth_rejected"}.get(
                 response.status, f"http_{response.status}"

@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, build_opener
 
 from .bot_api import NoRedirect
+from .market_history import DISPLAY_SALE_DAYS
 from .markets import Quote
 from .portals_listing import PORTALS_SHARE_SOURCE, portals_share_url, trait_rarities
 from .purchase import MAX_TTL, Audience
@@ -121,11 +122,11 @@ def _duration(seconds):
     return f"{seconds / 86400:.1f} дн"
 
 
-def _sales_lines(windows, comparisons):
+def _sales_lines(windows, comparisons, currency):
     lookup = {window.days: window for window in windows}
     exact = {row.days: row for row in comparisons if row.level == "A"}
     lines = ["Продажи A · точные аналоги"] if comparisons else []
-    for days in (7, 14, 30):
+    for days in DISPLAY_SALE_DAYS:
         window = lookup.get(days)
         partial = " (част.)" if window and window.coverage == "PARTIAL" else ""
         if comparisons:
@@ -133,20 +134,17 @@ def _sales_lines(windows, comparisons):
             if row is None or not row.sales:
                 lines.append(f"{days}д · нет данных")
                 continue
-            lines.append(
-                f"{days}д · {row.sales} продаж / {row.gifts} нез.{partial}"
-                f" · ср. {_compact_amount(row.mean)} · мед. {_compact_amount(row.median)}"
-                f" · конс. {_compact_amount(row.conservative)}"
-            )
+            count = f"{days}д · {row.sales} продаж / {row.gifts} нез.{partial}"
+            average, median = getattr(row, "sale_mean", None), row.median
         elif window is None or window.count is None:
             coverage = "частичная выборка" if partial else "нет данных"
             lines.append(f"{days}д: {coverage}")
+            continue
         else:
-            lines.append(
-                f"{days}д{partial}: {window.count} · ср. {_compact_amount(window.mean)}"
-                f" · мед. {_compact_amount(window.median)}"
-                f" · конс. {_compact_amount(window.conservative_exit)}"
-            )
+            count = f"{days}д{partial}: {window.count} продаж"
+            average, median = window.mean, window.median
+        price = f"{_compact_amount(average)} {currency}" if average is not None else "н/д"
+        lines.append(f"{count} · ср. {price} · мед. {_compact_amount(median)}")
     month = lookup.get(30)
     if month and month.exact_number_sales and not comparisons:
         lines.append(
@@ -186,7 +184,7 @@ def card(
         f"Вход{' (пример)' if demo and not listing_review else ''}: "
         f"{_amount(quote.price)} {quote.currency}",
     ]
-    lines.extend(_sales_lines(windows, comparisons))
+    lines.extend(_sales_lines(windows, comparisons, quote.currency))
     if economics is None:
         lines += ["Выход, комиссии, прибыль, ROI и окуп: н/д"]
     else:
@@ -229,6 +227,10 @@ def card(
         lines.append("Точная ссылка на лот не подтверждена.")
     lines.append("PAPER · только симуляция.")
     caption = "\n".join(lines)
+    if valuation is not None and valuation.downside_profit is not None:
+        stress = f"Нижний сценарий · {_compact_amount(valuation.downside_profit)} {quote.currency}"
+        if len((caption + "\n" + stress).encode("utf-16-le")) <= 2048:
+            caption += "\n" + stress
     if len(caption.encode("utf-16-le")) > 2048:
         raise ValueError("Caption exceeds Bot API limit")
     link = (

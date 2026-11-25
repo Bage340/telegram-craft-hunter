@@ -166,6 +166,34 @@ def test_portals_rejects_invalid_money_without_returning_partial_quotes(bad):
     assert not result.quotes
 
 
+def test_portals_live_clock_is_sampled_after_response(monkeypatch):
+    from craft_hunter import markets
+
+    stamp = [NOW]
+    payload = ask_payload()
+
+    def get(*args, **kwargs):
+        stamp[0] += 20
+        return HttpResponse(200, payload)
+
+    monkeypatch.setattr(markets.time, "time", lambda: stamp[0])
+    result = PortalsAdapter(get, partner_key="fixture").fetch(COLLECTION, "ask")
+    assert result.quotes[0].observed_at == NOW + 20
+
+
+def test_exact_lookup_cannot_infer_absence_from_filtered_rows():
+    from uuid import UUID
+
+    from craft_hunter.flipping_sources import PortalsSource
+
+    listing = str(UUID(int=2000))
+    for row in ({}, {"status": "unlisted", "id": str(UUID(int=2001))}):
+        result = PortalsSource(adapter({"results": [row]})).detail(COLLECTION, listing)
+        assert result.status == "unavailable"
+        assert result.reason == "detail_rows_unverified"
+    assert PortalsSource(adapter({"results": []})).detail(COLLECTION, listing).status == "empty"
+
+
 def test_empty_is_not_schema_error_and_listing_is_not_purchase():
     assert (
         adapter({"results": [], "total_count": 0}).fetch(COLLECTION, "ask", now=NOW).status

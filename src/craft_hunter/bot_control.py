@@ -10,6 +10,9 @@ from typing import Protocol
 from .dedicated_bot import BotIdentity
 from .flipping_cards import callback_data, handle_callback
 from .flipping_options import COMMANDS
+from .flipping_owner_tools import COMMANDS as OWNER_COMMANDS
+from .flipping_owner_tools import HELP as OWNER_HELP
+from .flipping_owner_tools import OwnerCommand
 from .forum import ForumSettings, ForumTransport
 from .storage import Store
 
@@ -32,11 +35,14 @@ class ControlPanel:
         group_connector=None,
         purchase=None,
         flipping=None,
+        owner_tools=None,
     ):
         self.store, self.transport, self.identity = store, transport, identity
         self.group_connector = group_connector
         self.purchase = purchase
         self.flipping = flipping
+        self.owner_tools = owner_tools
+        self._owner_recheck = None
         self.bot_id = int(identity.token.split(":")[0])
         self.offset_key = f"dedicated_control_offset:{self.bot_id}"
         self.store.db.executescript("""
@@ -123,7 +129,9 @@ class ControlPanel:
             is not None
         )
 
-    def _request(self, update: dict) -> tuple[dict, dict | None, tuple | None] | None:
+    def _request(
+        self, update: dict
+    ) -> tuple[dict, dict | None, tuple | OwnerCommand | None] | None:
         callback = update.get("callback_query")
         if callback is not None:
             if not isinstance(callback, dict):
@@ -170,6 +178,9 @@ class ControlPanel:
         command, _, username = parts[0].partition("@")
         if username and username.casefold() != self.identity.username.casefold():
             return None
+        if self.owner_tools is not None and command in OWNER_COMMANDS:
+            argument = parts[1].strip() if len(parts) == 2 else ""
+            return message, None, OwnerCommand(command, argument)
         if self.flipping is not None and command.startswith("/") and command[1:] in COMMANDS:
             if len(parts) != 2 or len(parts[1]) > 500:
                 return None
@@ -249,6 +260,7 @@ class ControlPanel:
                 f"{settings.poll_interval_seconds:g} с (минимум 30).\n"
                 f"Настройки v{settings.version}. Изменения доступны только владельцу.\n"
                 + status_text
+                + ("\n\n" + OWNER_HELP if self.owner_tools is not None else "")
             ),
             "reply_markup": {
                 "inline_keyboard": [
@@ -266,6 +278,14 @@ class ControlPanel:
         response = await self.transport.call(
             "editMessageText" if message_id else "sendMessage", parameters
         )
+        delivered = self._delivery_message_id(response, parameters)
+        if delivered is None:
+            return "uncertain"
+        self.store.set_state(key, {"status": "sent", "message_id": delivered})
+        return "sent"
+
+    @staticmethod
+    def _delivery_message_id(response, parameters):
         result = response.get("result") if isinstance(response, dict) else None
         if (
             not isinstance(result, dict)
@@ -275,13 +295,53 @@ class ControlPanel:
             or not isinstance(result.get("chat"), dict)
             or result["chat"].get("id") != parameters["chat_id"]
             or result.get("message_thread_id") != parameters.get("message_thread_id")
-            or (message_id and result["message_id"] != message_id)
+            or ("message_id" in parameters and result["message_id"] != parameters["message_id"])
         ):
-            return "uncertain"
-        self.store.set_state(key, {"status": "sent", "message_id": result["message_id"]})
-        return "sent"
+            return None
+        return result["message_id"]
 
-    async def process_update(self, update: dict) -> str:
+    def _complete_update(self, update_id, status):
+        with self.store.db:
+            self.store.db.execute(
+                "UPDATE bot_control_updates SET status=? WHERE bot_id=? AND update_id=?",
+                (status, self.bot_id, update_id),
+            )
+        return status
+
+    async def _owner_reply(self, message, request, update_id, *, busy=False):
+        status = "uncertain"
+        try:
+            if (
+                self._authorized(message, message.get("from"))
+                and await self.transport.verify_identity() == self.bot_id
+            ):
+                text = (
+                    "Ручная проверка Portals уже выполняется."
+                    if busy
+                    else await self.owner_tools.execute(request)
+                )
+                if self._authorized(message, message.get("from")):
+                    parameters = {
+                        "chat_id": message["chat"]["id"],
+                        "text": text,
+                        "link_preview_options": {"is_disabled": True},
+                    }
+                    if message.get("message_thread_id"):
+                        parameters["message_thread_id"] = message["message_thread_id"]
+                    response = await self.transport.call("sendMessage", parameters)
+                    if self._delivery_message_id(response, parameters) is not None:
+                        status = "sent"
+        except Exception:
+            status = "uncertain"
+        return self._complete_update(update_id, status)
+
+    async def close(self):
+        if self._owner_recheck is not None:
+            self._owner_recheck.cancel()
+            await asyncio.gather(self._owner_recheck, return_exceptions=True)
+            self._owner_recheck = None
+
+    async def process_update(self, update: dict, *, defer_recheck=False) -> str:
         if not isinstance(update, dict) or type(update.get("update_id")) is not int:
             return "ignored"
         paper = callback_data(update) if self.purchase is not None else None
@@ -322,13 +382,17 @@ class ControlPanel:
                     )
                 except Exception:
                     self.store.set_state("group_failure_notice", "uncertain")
-            with self.store.db:
-                self.store.db.execute(
-                    "UPDATE bot_control_updates SET status=? WHERE bot_id=? AND update_id=?",
-                    (status, self.bot_id, update["update_id"]),
-                )
-            return status
+            return self._complete_update(update["update_id"], status)
         message, callback, change = request
+        if isinstance(change, OwnerCommand):
+            update_id = update["update_id"]
+            busy = self._owner_recheck is not None and not self._owner_recheck.done()
+            if change.recheck and defer_recheck and not busy:
+                self._owner_recheck = asyncio.create_task(
+                    self._owner_reply(message, change, update_id)
+                )
+                return "started"
+            return await self._owner_reply(message, change, update_id, busy=change.recheck and busy)
         status = "uncertain"
         try:
             await self.transport.verify_identity()
@@ -357,12 +421,7 @@ class ControlPanel:
                 )
         except Exception:
             status = "uncertain"
-        with self.store.db:
-            self.store.db.execute(
-                "UPDATE bot_control_updates SET status=? WHERE bot_id=? AND update_id=?",
-                (status, self.bot_id, update["update_id"]),
-            )
-        return status
+        return self._complete_update(update["update_id"], status)
 
     async def run(self, seconds: float, poll: float = 30, *, long_poll=False) -> dict:
         self._interval(poll)
@@ -405,7 +464,7 @@ class ControlPanel:
                 and u["update_id"] >= offset
             ]
             for update in sorted(updates, key=lambda item: item["update_id"]):
-                status = await self.process_update(update)
+                status = await self.process_update(update, defer_recheck=True)
                 counts[status] = counts.get(status, 0) + 1
                 self.store.set_state(self.offset_key, update["update_id"] + 1)
             remaining = deadline - time.monotonic()

@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
 from decimal import Decimal, DecimalException
 
+from .market_ask_context import FLOOR_BUCKET_SECONDS, OBSERVATION_AGE, ModelAsks
 from .markets import quote_from_payload
 from .portals_exit import entry_blocker
 from .portals_price_updates import PRICE_UPDATE_INTERVAL, PriceUpdateFeed, PriorityClaim
@@ -20,6 +21,9 @@ FRESH_FOR = 120
 FEE_TTL = 600
 FLOOR_INTERVAL = 900
 MARKET_HEAD_INTERVAL = 60
+OWNER_WATCH_INTERVAL = 900
+OWNER_WATCH_LIMIT = 12
+OWNER_WATCH_PRIORITY = 14
 PAUSE_REASONS = {"rate_limited", "access_blocked", "auth_rejected", "auth_required"}
 
 
@@ -63,8 +67,22 @@ class ListingStore:
                 at REAL NOT NULL, price TEXT NOT NULL, currency TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS listing_events_listing ON listing_events(listing,at);
+            CREATE TABLE IF NOT EXISTS model_floor_observations(
+                collection TEXT NOT NULL, model TEXT NOT NULL,
+                bucket INTEGER NOT NULL, observed REAL NOT NULL,
+                floor TEXT NOT NULL, distinct_lots INTEGER NOT NULL,
+                PRIMARY KEY(collection,model,bucket)
+            );
+            CREATE INDEX IF NOT EXISTS model_floor_age ON model_floor_observations(observed);
             CREATE TABLE IF NOT EXISTS listing_floor_scan(
                 collection TEXT PRIMARY KEY, at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS listing_exact_presence(
+                listing TEXT PRIMARY KEY, collection TEXT NOT NULL,
+                status TEXT NOT NULL, observed REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS owner_listing_watch(
+                listing TEXT PRIMARY KEY, added_at REAL NOT NULL, scheduled_at REAL NOT NULL
             );
             CREATE TABLE IF NOT EXISTS listing_priority(
                 listing TEXT PRIMARY KEY, observed REAL NOT NULL, expires REAL NOT NULL,
@@ -233,7 +251,7 @@ class ListingStore:
     def _coverage_reason(page):
         return "offset_limit" if not page.terminal and page.next_cursor is None else ""
 
-    def _record(self, quote):
+    def _record(self, quote, *, queue_priority=True):
         key, at, price = quote.native_id, quote.observed_at, str(quote.price)
         prior = self.db.execute(
             "SELECT currency,price,last_seen FROM market_listings WHERE id=?", (key,)
@@ -275,11 +293,15 @@ class ListingStore:
                 "INSERT INTO listing_events(listing,kind,at,price,currency) VALUES(?,?,?,?,?)",
                 (key, "price_changed" if kind == "price_drop" else kind, at, price, quote.currency),
             )
-            self._record_priority(quote, kind)
+            if queue_priority:
+                previous_price = Decimal(prior[1]) if kind == "price_drop" else None
+                self._record_priority(quote, kind, previous_price)
         return kind
 
-    def _record_priority(self, quote, kind):
+    def _record_priority(self, quote, kind, previous_price):
         score = listing_priority(quote, kind)
+        if score and previous_price is not None and previous_price > quote.price:
+            score += int(min(20, (previous_price - quote.price) * 40 / previous_price))
         if score:
             since = quote.observed_at if kind == "price_drop" else quote.source_at
             self.db.execute(
@@ -290,6 +312,95 @@ class ListingStore:
             )
         else:
             self.db.execute("DELETE FROM listing_priority WHERE listing=?", (quote.native_id,))
+
+    def exact_presence(self, listing):
+        return self.db.execute(
+            "SELECT status,observed FROM listing_exact_presence WHERE listing=?",
+            (listing,),
+        ).fetchone()
+
+    def mark_exact_presence(self, listing, collection, status, now):
+        if status not in {"observed", "not_listed"}:
+            raise ValueError("Invalid exact listing observation")
+        with self.db:
+            self.db.execute(
+                """INSERT INTO listing_exact_presence VALUES(?,?,?,?)
+                   ON CONFLICT(listing) DO UPDATE SET status=excluded.status,
+                       observed=excluded.observed
+                   WHERE collection=excluded.collection AND observed<=excluded.observed""",
+                (listing, collection, status, now),
+            )
+
+    def known_quote(self, listing):
+        row = self.db.execute("SELECT quote FROM market_listings WHERE id=?", (listing,)).fetchone()
+        return quote_from_payload(json.loads(row[0])) if row else None
+
+    def set_owner_watch(self, listing, watching, now):
+        with self.db:
+            if not watching:
+                removed = self.db.execute(
+                    "DELETE FROM owner_listing_watch WHERE listing=?", (listing,)
+                )
+                self.db.execute(
+                    "DELETE FROM listing_priority WHERE listing=? AND priority=?",
+                    (listing, OWNER_WATCH_PRIORITY),
+                )
+                return removed.rowcount == 1
+            if self.db.execute(
+                "SELECT 1 FROM owner_listing_watch WHERE listing=?", (listing,)
+            ).fetchone():
+                return True
+            if (
+                self.db.execute("SELECT count(*) FROM owner_listing_watch").fetchone()[0]
+                >= OWNER_WATCH_LIMIT
+            ):
+                return False
+            return (
+                self.db.execute(
+                    """INSERT INTO owner_listing_watch
+                   SELECT id,?,0 FROM market_listings WHERE id=? AND currency='GRAM'""",
+                    (now, listing),
+                ).rowcount
+                == 1
+            )
+
+    def owner_watch(self, now):
+        return tuple(
+            quote_from_payload(json.loads(row[0]))
+            for row in self.db.execute(
+                """SELECT m.quote FROM owner_listing_watch w
+                   JOIN market_listings m ON m.id=w.listing
+                   WHERE w.added_at<=? ORDER BY w.added_at DESC,w.listing""",
+                (now,),
+            )
+        )
+
+    def queue_owner_review(self, now):
+        with self.db:
+            row = self.db.execute(
+                """SELECT w.listing FROM owner_listing_watch w
+                   JOIN market_listings m ON m.id=w.listing
+                   JOIN market_collections c ON c.id=m.collection
+                   WHERE c.active=1 AND m.currency='GRAM' AND w.scheduled_at<=? AND w.added_at<=?
+                   ORDER BY w.scheduled_at,w.added_at,w.listing LIMIT 1""",
+                (now - OWNER_WATCH_INTERVAL, now),
+            ).fetchone()
+            if row is None:
+                return False
+            listing = row[0]
+            self.db.execute(
+                """INSERT INTO listing_priority VALUES(?,?,?,?,?)
+                   ON CONFLICT(listing) DO UPDATE SET
+                     observed=excluded.observed,expires=excluded.expires,
+                     priority=excluded.priority,retry=excluded.retry
+                   WHERE listing_priority.expires<=excluded.observed
+                      OR listing_priority.priority<excluded.priority""",
+                (listing, now, now + PRIORITY_TTL, OWNER_WATCH_PRIORITY, 0),
+            )
+            self.db.execute(
+                "UPDATE owner_listing_watch SET scheduled_at=? WHERE listing=?", (now, listing)
+            )
+            return True
 
     def queue_watch_review(self, listing, collection, now):
         with self.db:
@@ -314,25 +425,30 @@ class ListingStore:
             self.db.execute("DELETE FROM portals_price_hints WHERE expires<=?", (now,))
             candidates = self.db.execute(
                 """SELECT p.listing,m.collection,p.observed,m.quote,p.priority,
-                          NULL,NULL FROM listing_priority p
+                          NULL,NULL,w.listing IS NOT NULL FROM listing_priority p
                    JOIN market_listings m ON m.id=p.listing
                    JOIN market_collections c ON c.id=m.collection
+                   LEFT JOIN owner_listing_watch w ON w.listing=p.listing
                    WHERE c.active=1 AND p.retry<=? AND p.observed<=?
                      AND (? OR p.priority>0)
                    UNION ALL
                    SELECT h.listing,h.collection,h.observed,m.quote,h.priority,
-                          h.source_at,h.price FROM portals_price_hints h
+                          h.source_at,h.price,w.listing IS NOT NULL
+                   FROM portals_price_hints h
                    LEFT JOIN market_listings m ON m.id=h.listing
                    JOIN market_collections c ON c.id=h.collection
+                   LEFT JOIN owner_listing_watch w ON w.listing=h.listing
                    WHERE ? AND c.active=1 AND h.priority>0 AND h.retry<=? AND h.observed<=?
+                     AND h.source_at<=?
                      AND (m.collection IS NULL OR m.collection=h.collection)
                      AND (h.retry>0 OR m.last_seen IS NULL OR m.last_seen<h.source_at)
                    ORDER BY 5 DESC,3 DESC,1""",
-                (now, now, allow_watchlist, allow_events, now, now),
+                (now, now, allow_watchlist, allow_events, now, now, now),
             )
-            for listing, collection, observed, data, _, event_at, price in candidates:
+            for listing, collection, observed, data, _, event_at, price, personal in candidates:
                 if listing in exclude or (
-                    data is not None
+                    not personal
+                    and data is not None
                     and predicate
                     and not predicate(quote_from_payload(json.loads(data)))
                 ):
@@ -342,8 +458,8 @@ class ListingStore:
                 )
                 if allow_events:
                     self.db.execute(
-                        "UPDATE portals_price_hints SET retry=? WHERE listing=?",
-                        (now + 90, listing),
+                        "UPDATE portals_price_hints SET retry=? WHERE listing=? AND source_at<=?",
+                        (now + 90, listing, now),
                     )
                 return PriorityClaim(
                     listing,
@@ -355,16 +471,18 @@ class ListingStore:
                 )
         return None
 
-    def record_priority_detail(self, quote):
+    def record_priority_detail(self, quote, *, queue_priority=True):
         with self.db:
-            return self._record(quote)
+            return self._record(quote, queue_priority=queue_priority)
 
-    def finish_priority(self, listing, observed):
+    def finish_priority(self, listing, observed, *, checked_at=None):
         with self.db:
             self.db.execute(
                 "DELETE FROM listing_priority WHERE listing=? AND observed<=?", (listing, observed)
             )
-            self.price_updates.finish(listing, observed)
+            self.price_updates.finish(
+                listing, observed, observed if checked_at is None else checked_at
+            )
 
     def pending_priorities(self, now, *, allow_events=False, allow_watchlist=False):
         return self.db.execute(
@@ -411,6 +529,54 @@ class ListingStore:
             ),
         )
 
+    def model_asks(self, collection, now):
+        rows = self.db.execute(
+            """SELECT m.quote FROM market_listings m WHERE m.collection=? AND m.currency='GRAM'
+               AND m.last_seen BETWEEN ? AND ? AND NOT EXISTS(
+                   SELECT 1 FROM listing_exact_presence p
+                   WHERE p.listing=m.id AND p.collection=m.collection
+                     AND p.status='not_listed' AND p.observed>=m.last_seen AND p.observed<=?
+               )""",
+            (collection, now - OBSERVATION_AGE, now, now),
+        )
+        return ModelAsks(
+            (quote_from_payload(json.loads(row[0])) for row in rows), collection=collection, now=now
+        )
+
+    def record_model_floors(self, index):
+        now = index.now
+        bucket = int(now // FLOOR_BUCKET_SECONDS)
+        floors = index.floors()
+        if not floors:
+            return
+        with self.db:
+            self.db.executemany(
+                "INSERT OR IGNORE INTO model_floor_observations VALUES(?,?,?,?,?,?)",
+                (
+                    (index.collection, model, bucket, now, str(price), size)
+                    for model, (price, size) in floors.items()
+                ),
+            )
+            self.db.execute(
+                "DELETE FROM model_floor_observations WHERE observed<?", (now - 172800,)
+            )
+
+    def past_model_floor(self, collection, model, now):
+        row = self.db.execute(
+            "SELECT floor,observed,distinct_lots FROM model_floor_observations "
+            "WHERE collection=? AND model=? AND bucket BETWEEN ? AND ? "
+            "AND observed BETWEEN ? AND ? ORDER BY bucket DESC LIMIT 1",
+            (
+                collection,
+                model,
+                int((now - 86400) // FLOOR_BUCKET_SECONDS),
+                int((now - 3600) // FLOOR_BUCKET_SECONDS),
+                now - 86400,
+                now - 3600,
+            ),
+        ).fetchone()
+        return (Decimal(row[0]), *row[1:]) if row else None
+
     def listing_observations(self, collection, after):
         observations = defaultdict(list)
         for identity, price, listed, seen in self.db.execute(
@@ -456,7 +622,7 @@ class ListingStore:
         }
 
 
-def _watch_priority(quotes):
+def _watch_priority(quotes, model_book=None):
     ratios = []
     for quote in quotes:
         if quote.market_floor is not None:
@@ -464,7 +630,10 @@ def _watch_priority(quotes):
                 ratios.append(quote.price / quote.market_floor)
             except DecimalException:
                 continue
-    return min(ratios, default=Decimal("Infinity")), -len(quotes)
+    below_model = model_book is not None and any(
+        context.discounted for quote in quotes if (context := model_book.context_for(quote))
+    )
+    return not below_model, min(ratios, default=Decimal("Infinity")), -len(quotes)
 
 
 async def _priority_read(source, store, screen, claim, clock, keep_scanning):
@@ -475,11 +644,14 @@ async def _priority_read(source, store, screen, claim, clock, keep_scanning):
         wait = 30 if snapshot.reason == "rate_limited" else 300
         store.pause(max(clock() + wait, snapshot.retry_at))
         return snapshot, "", snapshot.reason, checked_at
-    if snapshot.status == "empty":
-        store.finish_priority(listing, observed)
+    if snapshot.status == "empty" and snapshot.rows == 0:
+        store.mark_exact_presence(listing, collection, "not_listed", checked_at)
+        store.finish_priority(listing, observed, checked_at=checked_at)
     elif snapshot.status == "ok" and len(snapshot.quotes) == 1:
         quote = snapshot.quotes[0]
         if quote.native_id == listing and quote.collection_id == collection:
+            if not entry_blocker(quote, checked_at):
+                store.mark_exact_presence(listing, collection, "observed", checked_at)
             kind = store.record_priority_detail(quote)
             pause = await screen.page(
                 collection, (quote,), store.commission(collection), sample="ask_priority"
@@ -487,7 +659,9 @@ async def _priority_read(source, store, screen, claim, clock, keep_scanning):
             if pause:
                 store.pause(clock() + 30)
             elif not keep_scanning or keep_scanning():
-                store.finish_priority(listing, max(observed, quote.observed_at))
+                store.finish_priority(
+                    listing, max(observed, quote.observed_at), checked_at=checked_at
+                )
             return snapshot, kind, pause, checked_at
     return snapshot, "", "", checked_at
 
@@ -605,7 +779,8 @@ async def scan_catalog(
                         candidates[collection] = filtered
                 if candidates:
                     collection, quotes = min(
-                        candidates.items(), key=lambda item: _watch_priority(item[1])
+                        candidates.items(),
+                        key=lambda item: _watch_priority(item[1], store.model_asks(item[0], now)),
                     )
                     pause = await screen.page(
                         collection, quotes, store.commission(collection), sample="market_head"
@@ -631,10 +806,11 @@ async def scan_catalog(
             priority_watch
             and page_budget >= 2
             and screen is not None
-            and getattr(screen, "watchlist_enabled", False)
             and (not keep_scanning or keep_scanning())
         ):
-            screen.queue_watch_reviews(clock())
+            store.queue_owner_review(clock())
+            if getattr(screen, "watchlist_enabled", False):
+                screen.queue_watch_reviews(clock())
         if (
             priority_watch
             and page_budget >= 2

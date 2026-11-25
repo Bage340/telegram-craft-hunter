@@ -6,7 +6,7 @@ from dataclasses import astuple, dataclass
 from decimal import Decimal
 
 from .flipping_cards import card_delivery, deliver, exact_link
-from .flipping_valuation import best_paper_route
+from .flipping_valuation import best_paper_route, historical_downside
 from .purchase import ExitTerms, PortalsPurchase
 from .resale_evidence import ResaleEvidence
 from .transport import FLOOD_WAIT_ERRORS
@@ -22,6 +22,7 @@ class CardValuation:
     forecast: ResaleEvidence | None = None
     confidence: str = ""
     competition_count: int = 0
+    downside_profit: Decimal | None = None
 
 
 class OpportunityPublisher:
@@ -128,6 +129,7 @@ class OpportunityPublisher:
             return bid.cashflow, valuation
         if route == "TRADE":
             result = resale.result
+            downside = historical_downside(assessment)
             terms = ExitTerms.for_resale(
                 ask, resale.exit_price, rate, reserve=resale.forecast.risk_reserve
             )
@@ -143,6 +145,7 @@ class OpportunityPublisher:
                     else "Сильная частичная выборка"
                 ),
                 competition_count=resale.competition.count,
+                downside_profit=downside.profit if downside else None,
             )
         return None
 

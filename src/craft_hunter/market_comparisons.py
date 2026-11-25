@@ -6,7 +6,7 @@ from decimal import Decimal
 from functools import lru_cache
 from statistics import median
 
-from .market_history import DAY
+from .market_history import DAY, DISPLAY_SALE_DAYS
 from .purchase import money
 from .valuation import classify_number
 
@@ -30,6 +30,7 @@ class ComparisonWindow:
     price_high: Decimal | None
     same_symbol_gifts: int
     same_number_gifts: int
+    sale_mean: Decimal | None = None
 
     @property
     def supported(self):
@@ -85,6 +86,9 @@ def _summarize(level, days, rows, symbol, number):
         prices[9 * (count - 1) // 10] if count >= 10 else None,
         len({row[4] for row in rows if symbol and row[2] == symbol}),
         len({row[4] for row in rows if number != "UNKNOWN" and row[3] == number}),
+        sum(row[1] for row in rows) / len(rows)
+        if rows and level == "A" and days in DISPLAY_SALE_DAYS
+        else None,
     )
 
 

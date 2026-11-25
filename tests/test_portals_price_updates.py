@@ -227,3 +227,38 @@ def test_unverified_offset_is_a_gap_and_resumes_fresh_head(tmp_path):
         assert result["coverage"] == "gap_unverified_page"
         assert result["gaps"] == 1 and result["next_offset"] == 0
         assert result["unexpected_actions"] == 20 and result["unique_events"] == 0
+
+
+def test_near_future_price_action_waits_for_the_clock_and_cannot_extend_coverage(tmp_path):
+    candidate = str(UUID(int=1200))
+    page = decode([action(1200, source_at=NOW + 24), action(1201, source_at=NOW + 120)])
+    assert page.rejected == 1
+    assert not page.contiguous
+    with ListingStore(tmp_path / "listings.sqlite3") as store:
+        store.refresh((Collection(COLLECTION, "test", Decimal(1), False),), NOW)
+        result = store.price_updates.ingest(page, 0, NOW)
+        assert result["deferred_clock"] == 1 and result["queued"] == 1
+        assert result["coverage"] == "unverified_page"
+        ordinary = Quote(
+            "portals",
+            COLLECTION,
+            "ask",
+            Decimal(9),
+            "GRAM",
+            NOW,
+            native_id=candidate,
+            source_at=NOW,
+            single_gift=True,
+            unlocked=True,
+            self_owned=False,
+            fiat_in_progress=False,
+        )
+        store.record_priority_detail(ordinary)
+        assert store.set_owner_watch(candidate, True, NOW)
+        assert store.queue_owner_review(NOW)
+        early = store.claim_priority(NOW + 1, set(), lambda _: False, allow_events=True)
+        assert early and early.event_at is None
+        store.finish_priority(candidate, early.observed, checked_at=NOW + 2)
+        assert store.claim_priority(NOW + 23, set(), None, allow_events=True) is None
+        claim = store.claim_priority(NOW + 24, set(), None, allow_events=True)
+        assert claim.listing == candidate and claim.event_at == NOW + 24

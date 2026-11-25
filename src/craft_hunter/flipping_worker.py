@@ -14,6 +14,7 @@ from .flipping_scan import run
 from .flipping_sources import MRKT, PORTALS, TONNEL
 from .flipping_valuation import make_policy
 from .instance import InstanceBusy, InstanceLock
+from .market_history import DISPLAY_SALE_DAYS
 from .vault import restrict_directory
 
 MARKETS = (PORTALS, TONNEL, MRKT)
@@ -58,12 +59,7 @@ def _portals_summary(last):
         f" · свежие при скане {last['fresh_listings']}"
     ]
     if corpus := last.get("sales_corpus"):
-        periods = ("7", "14", "30")
-        if observed := corpus.get("observed_windows"):
-            sizes = "/".join(str(observed[days]["sales"]) for days in periods)
-            lines.append(f"Продажи 7/14/30 дн. {sizes}")
-        coverage = "/".join(str(corpus["covered_collections"][days]) for days in periods)
-        lines.append(f"Продажи за 30 дн. {corpus['verified_sales_30d']} · полный охват {coverage}")
+        lines.extend(_corpus_sales_lines(corpus))
     valuation = last.get("valuation", {})
     funnel = valuation.get("funnel", {})
     lines.append(f"Оценено {valuation.get('assessed', 0)} · допуск к PAPER")
@@ -100,6 +96,22 @@ def _portals_summary(last):
     if rejects and not funnel:
         lines.append("Отсев: " + " · ".join(f"{reason} {n}" for reason, n in rejects))
     return lines
+
+
+def _corpus_sales_lines(corpus):
+    observed = corpus.get("observed_windows", {})
+    coverage = corpus.get("covered_collections", {})
+    for days in DISPLAY_SALE_DAYS:
+        period = str(days)
+        sample = observed.get(period, {})
+        count = sample.get("sales")
+        if count is None and days == 30:
+            count = corpus.get("verified_sales_30d")
+        price, currency = sample.get("average_price"), sample.get("currency")
+        average = f"{Decimal(price):.6g} {currency}" if price is not None and currency else "н/д"
+        count = "н/д" if count is None else count
+        full_coverage = coverage.get(period, "н/д")
+        yield f"Продажи за {days} дн. {count} · ср. {average} · полный охват {full_coverage}"
 
 
 def _watchlist_summary(enabled, watchlist):

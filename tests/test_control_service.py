@@ -28,6 +28,9 @@ def test_control_service_recovers_read_failures_without_replaying_commands(
         def __init__(self, *args, **kwargs):
             pass
 
+        async def close(self):
+            pass
+
         async def run(self, seconds, **kwargs):
             attempts.append(seconds)
             if len(attempts) == 1:

@@ -22,6 +22,7 @@ from .dedicated_bot import (
 )
 from .flipping_alerts import OpportunityPublisher
 from .flipping_cards import deliver, demo_quote
+from .flipping_owner_tools import FlippingOwnerTools
 from .flipping_sources import DEFAULT_COLLECTION, sources
 from .flipping_worker import FlippingWorker
 from .forum import ForumRouter
@@ -299,6 +300,7 @@ async def _serve_control(identity, store, seconds, purchase, worker):
         group_connector=connect_group,
         purchase=purchase,
         flipping=worker,
+        owner_tools=FlippingOwnerTools(worker),
     )
 
     def publisher(dispatch_guard):
@@ -338,6 +340,7 @@ async def _serve_control(identity, store, seconds, purchase, worker):
     finally:
         scanning.cancel()
         await asyncio.gather(scanning, return_exceptions=True)
+        await panel.close()
 
 
 async def _listen(panel, transport, store, seconds):
