@@ -9,6 +9,7 @@ from .public_controls import parse_public_posts
 
 CHANNEL = "mrktnotification"
 GIFT_LINK = re.compile(r"https?://(?:telegram\.me|t\.me)/nft/([A-Za-z][A-Za-z0-9]{0,80}-[1-9]\d*)")
+SALE_CONTEXT = re.compile(r"https://t\.me/mrkt/app\?startapp=feed[0-9a-f]{32}")
 TITLE = re.compile(r"([^#\n]{1,80}) #([1-9]\d{0,11})")
 PRICE = re.compile(r"🤑\s*Price: ([0-9]{1,12}(?:\.[0-9]{1,9})?) (GRAM|TON)")
 TRAIT = re.compile(r"- (Model|Backdrop|Symbol): (.{1,90}?)\s*\([0-9.]*%\)")
@@ -44,6 +45,7 @@ def _sale(post, now):
     slug = slugs.pop()
     if slug.rsplit("-", 1)[-1] != number:
         return None
+    context = {link for link in post["post_links"] if SALE_CONTEXT.fullmatch(link)}
     return Quote(
         "mrkt",
         name,
@@ -61,6 +63,7 @@ def _sale(post, now):
         event_id=str(post["post_id"]),
         gift_number=int(number),
         gift_name=name,
+        source_context_url=next(iter(context)) if len(context) == 1 else None,
         unknown_reasons=("unit_price_unverified", "coverage_unknown", "current_listing_unverified"),
     )
 

@@ -180,6 +180,11 @@ def private_secrets(root: Path):
 
         settings = dotenv_values(root / "data/secure-market/market.env")
         values.append(load_key(market, owner_id=int(settings["PORTALS_OWNER_ID"])).token)
+    swift = root / "data/secure-market/swift-partner-trial.dpapi"
+    if swift.exists():
+        from .swift_probe import load_trial
+
+        values.append(load_trial(swift).token)
     return tuple(values)
 
 

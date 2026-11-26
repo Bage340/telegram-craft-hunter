@@ -16,7 +16,7 @@ from uuid import UUID
 from .portals_listing import PORTALS_SHARE_SOURCE, portals_share_url
 from .purchase import cashflow
 
-Side = Literal["ask", "bid", "trade", "config"]
+Side = Literal["ask", "bid", "trade", "config", "event"]
 PORTALS_BASE = "https://portal-market.com/partners"
 PORTALS_DOCS = "https://docs.portals.tg/developers/api/"
 
@@ -76,6 +76,10 @@ class Quote:
     fiat_in_progress: bool | None = None
     expiry_known: bool = False
     market_floor: Decimal | None = None
+    price_basis: str | None = None
+    provider_ask: Decimal | None = None
+    source_context_url: str | None = None
+    source_variant: str | None = None
 
 
 @dataclass(frozen=True)
@@ -493,8 +497,9 @@ def _fees(data: dict) -> FeeSchedule:
 def quote_from_payload(data: dict) -> Quote:
     row = data.copy()
     row["price"], row["fees"] = Decimal(row["price"]), _fees(row["fees"])
-    if row.get("market_floor") is not None:
-        row["market_floor"] = Decimal(row["market_floor"])
+    for name in ("market_floor", "provider_ask"):
+        if row.get(name) is not None:
+            row[name] = Decimal(row[name])
     row["attributes"] = tuple(tuple(a) for a in row["attributes"])
     row["unknown_reasons"] = tuple(row["unknown_reasons"])
     return Quote(**row)

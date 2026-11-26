@@ -325,7 +325,10 @@ class FlippingWorker:
                 count = posts.get("sample", 0)
                 if posts["status"] in {"ANNOUNCEMENTS_ONLY", "REPORTED_SALES_ONLY"}:
                     label = "объявления" if market == "tonnel" else "публикации продаж"
-                    lines.append(f"{market.upper()} · {label} {count} · текущих котировок 0")
+                    row = f"{market.upper()} · {label} {count} · текущих котировок 0"
+                    if count and (contexts := posts.get("source_context_links")):
+                        row += f" · ссылок к публикациям {contexts}"
+                    lines.append(row)
                 elif posts.get("reason"):
                     lines.append(f"{market.upper()} · канал: {posts['reason']}")
             if market == "tonnel" and (reported := last.get("reported_sales")):

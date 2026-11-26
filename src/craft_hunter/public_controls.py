@@ -38,6 +38,7 @@ class _Posts(HTMLParser):
                         "slugs": [],
                         "date": None,
                         "links": [],
+                        "post_links": [],
                     }
             if self.depth and "tgme_widget_message_text" in classes:
                 self.text_depth = self.depth
@@ -45,10 +46,12 @@ class _Posts(HTMLParser):
             return
         if tag == "a":
             self.date_link = "tgme_widget_message_date" in classes
-            if self.text_depth and isinstance(href := attrs.get("href"), str):
-                self.current["links"].append(href)
-                if slug := _slug(href):
-                    self.current["slugs"].append(slug)
+            if isinstance(href := attrs.get("href"), str):
+                self.current["post_links"].append(href)
+                if self.text_depth:
+                    self.current["links"].append(href)
+                    if slug := _slug(href):
+                        self.current["slugs"].append(slug)
         elif tag == "time" and self.date_link:
             self.current["date"] = attrs.get("datetime")
         elif tag == "br" and self.text_depth:
