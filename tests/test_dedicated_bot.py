@@ -181,3 +181,31 @@ def test_long_getupdates_does_not_block_guarded_delivery(tmp_path, monkeypatch):
                 await listening
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "description,expected",
+    [
+        ("Bad Request: message to edit not found", "edit_target_missing"),
+        ("Bad Request: message is not modified", None),
+        ("Bad Request: chat not found", None),
+    ],
+)
+def test_transport_exposes_only_sanitized_missing_edit_target(
+    tmp_path, monkeypatch, description, expected
+):
+    import io
+    import json
+    from urllib.error import HTTPError
+
+    class Opener:
+        def open(self, request, *, timeout):
+            body = json.dumps({"ok": False, "error_code": 400, "description": description}).encode()
+            raise HTTPError(request.full_url, 400, "invalid", None, io.BytesIO(body))
+
+    monkeypatch.setattr("urllib.request.build_opener", lambda *_args: Opener())
+    with Store(tmp_path / "db") as db:
+        t = DedicatedBotTransport(BotIdentity("Craft_Hunter_bot", "12345:" + "x" * 30, 77), db)
+        response = t._request("editMessageText", {"chat_id": 77, "message_id": 42})
+    assert response.get("category") == expected
+    assert "description" not in response

@@ -278,6 +278,17 @@ class ControlPanel:
         response = await self.transport.call(
             "editMessageText" if message_id else "sendMessage", parameters
         )
+        if (
+            message_id
+            and callback is None
+            and isinstance(response, dict)
+            and response.get("ok") is False
+            and response.get("error_code") == 400
+            and response.get("category") == "edit_target_missing"
+        ):
+            parameters.pop("message_id")
+            self.store.set_state(key, {"status": "uncertain", "message_id": None})
+            response = await self.transport.call("sendMessage", parameters)
         delivered = self._delivery_message_id(response, parameters)
         if delivered is None:
             return "uncertain"

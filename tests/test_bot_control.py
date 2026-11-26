@@ -506,3 +506,25 @@ def test_successful_market_cycle_is_retained_after_source_failure(tmp_path, monk
         assert store.get_state("flipping_last_success") == last_success
         assert store.get_state("flipping_health")["status"] == "PAPER_WAITING_DATA"
         assert "Последний цикл с чтением" in worker.panel()[0]
+
+
+def test_deleted_panel_can_be_replaced_in_the_same_private_destination(tmp_path):
+    class DeletedPanel(FakeTransport):
+        async def call(self, method, parameters):
+            if method == "editMessageText":
+                assert self.verified
+                self.calls.append((method, deepcopy(parameters)))
+                return {"ok": False, "error_code": 400, "category": "edit_target_missing"}
+            return await super().call(method, parameters)
+
+    api = DeletedPanel()
+    with Store(tmp_path / "db") as store:
+        key = f"dedicated_control_panel:{BOT}:{OWNER}:0"
+        store.set_state(key, {"status": "sent", "message_id": 400})
+        panel = ControlPanel(store, api, IDENTITY)
+        assert asyncio.run(panel.process_update(command())) == "sent"
+        assert [method for method, _ in api.calls] == ["editMessageText", "sendMessage"]
+        assert api.calls[1][1]["chat_id"] == OWNER
+        assert "message_id" not in api.calls[1][1]
+        assert store.get_state(key) == {"status": "sent", "message_id": 700}
+        assert asyncio.run(panel.process_update(command())) == "duplicate"

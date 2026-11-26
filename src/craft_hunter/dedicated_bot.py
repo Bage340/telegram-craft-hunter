@@ -204,11 +204,24 @@ class DedicatedBotTransport:
                     delay = retry_after(json.loads(exc.read(65536)))
                 except Exception:
                     delay = 3600
-            return {
+            result = {
                 "ok": False,
                 "error_code": exc.code,
                 "parameters": {"retry_after": delay} if exc.code == 429 else {},
             }
+            if exc.code == 400 and method == "editMessageText":
+                try:
+                    payload = json.loads(exc.read(65536))
+                except (OSError, ValueError, http.client.HTTPException):
+                    payload = None
+                if (
+                    isinstance(payload, dict)
+                    and payload.get("ok") is False
+                    and payload.get("error_code") == 400
+                    and payload.get("description") == "Bad Request: message to edit not found"
+                ):
+                    result["category"] = "edit_target_missing"
+            return result
         except (OSError, ValueError, http.client.HTTPException):
             raise BotTransportError("network_or_response_outcome_unknown") from None
 
