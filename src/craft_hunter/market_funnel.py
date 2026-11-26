@@ -120,7 +120,7 @@ class MarketFunnel:
                 if item.forecast
                 else "NO_FORECAST"
             )
-            failure = _failure(name, assessment, result, now)
+            failure = first_blocker(name, assessment, result, now)
             checked[name] = self.record(
                 name, assessment.ask.collection_id, f"{level}:{evidence}", failure, economics
             )
@@ -141,7 +141,7 @@ class MarketFunnel:
         }
 
 
-def _failure(name, assessment, result, now):
+def first_blocker(name, assessment, result, now):
     if reason := entry_blocker(assessment.ask, now):
         return "entry", reason
     if name == BID:

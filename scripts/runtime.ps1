@@ -1,4 +1,7 @@
-﻿param([ValidateSet('start','stop','status','market')][string]$Action = 'status')
+﻿param(
+    [ValidateSet('start','stop','status','market')][string]$Action = 'status',
+    [ValidateRange(60,259200)][int]$Seconds = 43200
+)
 $ErrorActionPreference = 'Stop'
 $run = $PSScriptRoot
 $python = Join-Path $run '.venv\Scripts\python.exe'
@@ -40,11 +43,11 @@ $owned = Owned-Process $state
 switch ($Action) {
     'start' {
         if ($owned) { Write-Output 'Craft Hunter command listener already running'; break }
-        $process = Start-Process -FilePath $python -ArgumentList @('-m','craft_hunter.bot_setup','serve-control','--seconds','43200') -WorkingDirectory $run -WindowStyle Hidden -RedirectStandardOutput (Join-Path $data 'runtime.out.log') -RedirectStandardError (Join-Path $data 'runtime.err.log') -PassThru
+        $process = Start-Process -FilePath $python -ArgumentList @('-m','craft_hunter.bot_setup','serve-control','--seconds',[string]$Seconds) -WorkingDirectory $run -WindowStyle Hidden -RedirectStandardOutput (Join-Path $data 'runtime.out.log') -RedirectStandardError (Join-Path $data 'runtime.err.log') -PassThru
         $info = Get-CimInstance Win32_Process -Filter "ProcessId=$($process.Id)"
         if (-not $info) { throw 'Command listener failed to start' }
-        @{process_id=$process.Id;created_at=$info.CreationDate.ToUniversalTime().ToString('o');started_at=[DateTime]::UtcNow.ToString('o');duration_seconds=43200} | ConvertTo-Json | Set-Content -LiteralPath $record -Encoding utf8
-        Write-Output 'Craft Hunter command listener started for 12 hours; status is checked separately.'
+        @{process_id=$process.Id;created_at=$info.CreationDate.ToUniversalTime().ToString('o');started_at=[DateTime]::UtcNow.ToString('o');duration_seconds=$Seconds} | ConvertTo-Json | Set-Content -LiteralPath $record -Encoding utf8
+        Write-Output "Craft Hunter command listener started for $Seconds seconds; status is checked separately."
     }
     'stop' {
         if (-not $owned) { Write-Output 'Craft Hunter command listener is stopped'; break }

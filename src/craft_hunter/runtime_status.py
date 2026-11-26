@@ -32,6 +32,7 @@ def flipping_summary(state, *, now):
         "counters": monitor.get("counters", {}),
         "resources": monitor.get("resources", {}),
         "sources": monitor.get("sources", {}),
+        "supervisor": state("flipping_supervisor", {}),
     }
 
 
@@ -51,10 +52,21 @@ def main():
         health = state("control_listener_health", {})
         at = health.get("at")
         fresh = isinstance(at, (float, int)) and 0 <= now - at <= HEARTBEAT_TTL
+        window = state("control_listener_window", {})
+        expiry = window.get("expires_at", 0)
         print(
             json.dumps(
                 {
                     "status": health.get("status", "unknown") if fresh else "stale_or_stopped",
+                    "listener_remaining_seconds": (
+                        max(0, round(expiry - now))
+                        if fresh
+                        and health.get("status") != "stopped"
+                        and type(expiry) in (int, float)
+                        and expiry > 0
+                        else None
+                    ),
+                    "listener_retry_at": health.get("retry_at") if fresh else None,
                     "heartbeat_age_seconds": _age(now, at),
                     "craft_monitor": "separate_bounded_command",
                     "flipping": flipping_summary(state, now=now),

@@ -9,7 +9,7 @@ from uuid import UUID
 from .flipping_sources import Page
 from .flipping_valuation import assess, best_paper_route, historical_downside, make_policy
 from .market_comparisons import ComparisonIndex, best_comparison, hierarchical_floor
-from .market_funnel import BID, RESALE, MarketFunnel
+from .market_funnel import BID, RESALE, MarketFunnel, first_blocker
 from .market_history import DAY
 from .markets import FeeSchedule
 from .portals_catalog import PAUSE_REASONS
@@ -78,6 +78,7 @@ class MarketScreen:
         self.input_by_collection = defaultdict(Counter)
         self.resale_evidence = Counter()
         self.history_visited = set()
+        self.deferred_history = {}
         self.focused_history = {}
         self.focused_records = []
         self.competition_available = True
@@ -127,6 +128,11 @@ class MarketScreen:
             self.sales.record_backfill_attempt(pending, now)
             self.counts["independent_history_reads"] += 1
             if pause := await self._history(pending, deep_only=True):
+                return pause
+        elif deferred := next(
+            (key for key in self.deferred_history if key not in self.history_visited), None
+        ):
+            if pause := await self._history(deferred):
                 return pause
         return await self._focused_history()
 
@@ -370,7 +376,9 @@ class MarketScreen:
                     self.listing_store.save_fee(time.time(), self.fees.seller_rate)
         if self.keep_scanning and not self.keep_scanning():
             return ""
-        if pause := await self._history(collection):
+        if sample in {"ask_priority", "market_head"}:
+            self.deferred_history[collection] = None
+        elif pause := await self._history(collection):
             return pause
         bids = []
         for scope in ("broad", "trait"):
@@ -553,6 +561,12 @@ class MarketScreen:
                     "reference": str(floor if below_sales else model_context.floor),
                     "sampled_model_asks": model_context.lots if model_context else 0,
                 }
+                for strategy, result, key in (
+                    (BID, assessment.bid_result, "bid_blocker"),
+                    (RESALE, assessment.resale.result, "resale_blocker"),
+                ):
+                    if failure := first_blocker(strategy, assessment, result, now):
+                        payload[key] = failure[1]
                 self.watchlist_recent.appendleft(payload)
                 decisions.append(self._decision_row(ask, "WATCHLIST", payload))
         return decisions

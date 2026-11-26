@@ -43,5 +43,49 @@ def test_control_service_recovers_read_failures_without_replaying_commands(
         db.set_state("gate", cooldown)
         result = asyncio.run(module.serve_control(None, db, 61, data_root=tmp_path))
     assert len(attempts) == expected_attempts
-    assert waits == [30] if cooldown == 0 else waits == [61]
+    assert waits == ([30] if cooldown == 0 else [30, 30, 1])
     assert result == ({"sent": 1} if expected_attempts == 2 else {})
+
+
+def test_scanner_supervisor_recovers_a_transient_crash_and_records_reason(tmp_path, monkeypatch):
+    import craft_hunter.bot_setup as module
+
+    calls, delays = [], []
+
+    async def run(interval):
+        calls.append(interval())
+        if len(calls) < 3:
+            raise RuntimeError("fixture")
+
+    async def sleep(seconds):
+        delays.append(seconds)
+
+    monkeypatch.setattr(module.asyncio, "sleep", sleep)
+    with Store(tmp_path / "db") as store:
+        asyncio.run(module._supervise_scanner(SimpleNamespace(serve=run), store, lambda: 60))
+        info = store.get_state("flipping_supervisor")
+    assert calls == [60, 60, 60]
+    assert delays == [5, 15]
+    assert info["restarts"] == 2
+    assert info["last_failure"] == "RuntimeError"
+    assert info["status"] == "stopped"
+
+
+def test_scanner_supervisor_stops_retrying_persistent_failures(tmp_path, monkeypatch):
+    import craft_hunter.bot_setup as module
+
+    attempts, delays = [], []
+
+    async def run(interval):
+        attempts.append(interval())
+        raise ValueError("fixture")
+
+    async def sleep(seconds):
+        delays.append(seconds)
+
+    monkeypatch.setattr(module.asyncio, "sleep", sleep)
+    with Store(tmp_path / "db") as store:
+        asyncio.run(module._supervise_scanner(SimpleNamespace(serve=run), store, lambda: 60))
+        assert store.get_state("flipping_health")["status"] == "SCAN_FAILED_STOPPED"
+    assert attempts == [60] * 4
+    assert delays == [5, 15, 30]
