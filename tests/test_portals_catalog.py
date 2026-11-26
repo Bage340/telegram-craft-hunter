@@ -334,3 +334,27 @@ def test_priority_detail_does_not_clear_queue_when_screening_is_rate_limited(tmp
             assert store.claim_priority(1120, set(), None)[0] == listing
 
     asyncio.run(exercise())
+
+
+def test_fresh_same_model_discount_preserves_active_lease_and_revives_expired_job(tmp_path):
+    listing = str(UUID(int=600))
+    quote = replace(
+        ask(A, listing, observed=1000),
+        source_at=995,
+        self_owned=False,
+        unlocked=True,
+        single_gift=True,
+        fiat_in_progress=False,
+    )
+    with ListingStore(tmp_path / "priority.sqlite3") as store:
+        store.refresh((collection(A, 5),), 1000)
+        store.record(A, None, response(quote), 1000)
+        assert store.queue_discount_review(quote, 1000)
+        assert store.claim_priority(1000, set(), None).listing == listing
+    with ListingStore(tmp_path / "priority.sqlite3") as store:
+        assert not store.queue_discount_review(replace(quote, observed_at=1030), 1030)
+        assert store.claim_priority(1030, set(), None) is None
+        fresh = replace(quote, observed_at=1600, source_at=1599)
+        assert store.queue_discount_review(fresh, 1600)
+        claim = store.claim_priority(1600, set(), None)
+        assert (claim.listing, claim.observed) == (listing, 1600)

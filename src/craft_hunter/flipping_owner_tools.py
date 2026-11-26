@@ -15,6 +15,7 @@ from .flipping_valuation import make_policy
 from .instance import InstanceBusy, InstanceLock
 from .market_ask_context import MIN_PEERS
 from .market_comparisons import ComparisonIndex
+from .market_funnel import BID, RESALE
 from .market_history import DAY, DISPLAY_SALE_DAYS, SaleStore
 from .portals_catalog import FRESH_FOR, PAUSE_REASONS, ListingStore
 from .portals_exit import MAX_SNAPSHOT_AGE
@@ -37,6 +38,14 @@ HELP = (
     "Лот — UUID из каталога или точная ссылка Portals."
 )
 RECHECK_SECONDS = 35
+BLOCKER_LABELS = {
+    "active_matching_bid_unverified": "подходящая заявка не подтверждена",
+    "nonpositive_net": "нет прибыли после расходов",
+    "RESALE_TOO_FEW_EXACT": "недостаточно точных независимых продаж",
+    "SALES_UNAVAILABLE": "сопоставимые продажи недоступны",
+    "RESALE_COMPETITION_REQUIRED": "конкурирующие лоты не проверены",
+    "RELIST_SELL_THROUGH_UNVERIFIED": "ликвидность перепродажи не подтверждена",
+}
 
 
 @dataclass(frozen=True)
@@ -55,6 +64,10 @@ def _listing_id(argument):
     if canonical and (argument == listing or argument == canonical):
         return listing.lower()
     return None
+
+
+def _blocker_label(reason):
+    return BLOCKER_LABELS.get(reason, _label(reason)) if isinstance(reason, str) else "—"
 
 
 def _price(value, *, places=9):
@@ -240,6 +253,9 @@ class FlippingOwnerTools:
                     f"Цена {_price(payload.get('entry'))} GRAM · "
                     f"ориентир {_price(payload.get('reference'))} GRAM"
                 )
+                for strategy, key in ((BID, "bid_blocker"), (RESALE, "resale_blocker")):
+                    if reason := payload.get(key):
+                        detail += f"\n{strategy} · {_blocker_label(reason)}"
             else:
                 try:
                     net = Decimal(payload.get("net", "0"))
@@ -349,7 +365,7 @@ class FlippingOwnerTools:
                 listing_store=listings,
             )
             pause = await screen.page(
-                collection, (quote,), listings.commission(collection), sample="ask_priority"
+                collection, (quote,), listings.commission(collection), sample="manual"
             )
             if pause:
                 listings.pause(time.time() + 30)
@@ -363,10 +379,11 @@ class FlippingOwnerTools:
                 assessment = "\n".join(result)
             else:
                 summary = screen.summary()
-                reasons = list(summary.get("rejections", {}))[:4]
                 assessment = "Кандидат PAPER не подтверждён."
-                if reasons:
-                    assessment += " Причины · " + ", ".join(reasons)
+                for strategy in (BID, RESALE):
+                    bucket = summary["funnel"][strategy]["total"]
+                    reason = next(iter(bucket["reasons"]), "не прошёл настройки или проверку")
+                    assessment += f"\n{strategy} · {_blocker_label(reason)}"
         return (
             f"Проверка PAPER · {_label(quote.gift_name)} · {_price(quote.price)} GRAM\n{assessment}"
         )

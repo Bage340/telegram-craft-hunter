@@ -267,6 +267,16 @@ class FlippingWorker:
             for key, name in (("collections", "Коллекции"), ("rarity", "Признаки"))
         )
         lines.append(filters)
+        window = self.store.get_state("control_listener_window", {})
+        expires = window.get("expires_at", 0)
+        if isinstance(expires, (int, float)) and expires > time.time():
+            remaining = int((expires - time.time()) // 60)
+            lines.append(f"Лимит запуска · осталось {remaining // 60} ч {remaining % 60:02d} мин")
+        recovery = self.store.get_state("flipping_supervisor", {})
+        if recovery.get("restarts"):
+            lines.append(f"Восстановлений сканера · {recovery['restarts']}")
+        if recovery.get("status") == "retry_limit":
+            lines.append("Лимит восстановлений исчерпан · нужен перезапуск слушателя")
         latest_success = self.store.get_state("flipping_last_success", 0)
         if latest_success:
             lines.append(f"Последний цикл с чтением {_utc_stamp(latest_success)}")

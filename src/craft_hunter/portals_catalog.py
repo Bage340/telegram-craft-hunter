@@ -375,6 +375,39 @@ class ListingStore:
             )
         )
 
+    def queue_discount_review(self, quote, now):
+        if (
+            entry_blocker(quote, now)
+            or quote.source_at is None
+            or not 0 <= now - quote.source_at <= PRIORITY_TTL
+        ):
+            return False
+        with self.db:
+            return (
+                self.db.execute(
+                    """INSERT INTO listing_priority VALUES(?,?,?,?,?)
+                   ON CONFLICT(listing) DO UPDATE SET
+                     observed=CASE WHEN expires<=? THEN excluded.observed ELSE observed END,
+                     expires=CASE WHEN expires<=? THEN excluded.expires ELSE expires END,
+                     retry=CASE WHEN expires<=? THEN excluded.retry ELSE retry END,
+                     priority=excluded.priority
+                   WHERE listing_priority.expires<=?
+                      OR listing_priority.priority<excluded.priority""",
+                    (
+                        quote.native_id,
+                        quote.observed_at,
+                        quote.source_at + PRIORITY_TTL,
+                        18,
+                        0,
+                        now,
+                        now,
+                        now,
+                        now,
+                    ),
+                ).rowcount
+                == 1
+            )
+
     def queue_owner_review(self, now):
         with self.db:
             row = self.db.execute(
@@ -724,6 +757,7 @@ async def scan_catalog(
     calls, changes, scanned = [], Counter(), set()
     reason = ""
     watch_changes = priority_checked = 0
+    head_candidates = {}
     price_updates = store.price_updates.stats() if price_update_watch else {}
     catalog_at = store.stamp("catalog", float("-inf"))
     if store.stamp("retry", 0) > started:
@@ -770,25 +804,19 @@ async def scan_catalog(
                 store.pause(max(now + (30 if reason == "rate_limited" else 300), head.retry_at))
                 page_budget = 0
             elif groups and screen is not None and (not keep_scanning or keep_scanning()):
-                candidates = {}
                 for collection, quotes in groups.items():
                     if not store.active_collection(collection):
                         continue
                     filtered = [q for q in quotes if screen.filters is None or screen.filters(q)]
-                    if filtered:
-                        candidates[collection] = filtered
-                if candidates:
-                    collection, quotes = min(
-                        candidates.items(),
-                        key=lambda item: _watch_priority(item[1], store.model_asks(item[0], now)),
-                    )
-                    pause = await screen.page(
-                        collection, quotes, store.commission(collection), sample="market_head"
-                    )
-                    if pause:
-                        reason = pause
-                        store.pause(clock() + 30)
-                        page_budget = 0
+                    if not filtered:
+                        continue
+                    book = store.model_asks(collection, now)
+                    head_candidates[collection] = (filtered, book)
+                    if priority_watch:
+                        for quote in filtered:
+                            context = book.context_for(quote)
+                            if context and context.discounted:
+                                store.queue_discount_review(quote, now)
         if (
             price_update_watch
             and page_budget >= 2
@@ -838,6 +866,8 @@ async def scan_catalog(
                     "status": snapshot.status,
                     "reason": snapshot.reason,
                     "rows": snapshot.rows,
+                    "queue_wait_seconds": round(max(0, checked_at - claim.observed), 3),
+                    "price_event": claim.event_at is not None,
                 }
             )
             price_updates.update(_event_detail_stats(claim, snapshot, outcome, checked_at))
@@ -846,6 +876,22 @@ async def scan_catalog(
                 changes[outcome] += 1
             if pause:
                 reason = pause
+                page_budget = 0
+        if (
+            head_candidates
+            and page_budget > 0
+            and not reason
+            and (not keep_scanning or keep_scanning())
+        ):
+            collection, (quotes, _) = min(
+                head_candidates.items(), key=lambda item: _watch_priority(*item[1])
+            )
+            pause = await screen.page(
+                collection, quotes, store.commission(collection), sample="market_head"
+            )
+            if pause:
+                reason = pause
+                store.pause(clock() + 30)
                 page_budget = 0
         floor = store.floor_due(clock()) if cheap_sample and page_budget > 1 else None
         jobs = [(floor, None, True)] if floor else []

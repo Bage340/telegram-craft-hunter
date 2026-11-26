@@ -283,7 +283,7 @@ async def serve_control(identity, store, seconds, *, data_root=None):
 
 
 async def _serve_control(identity, store, seconds, purchase, worker):
-    if type(seconds) not in {int, float} or not math.isfinite(seconds) or seconds <= 0:
+    if type(seconds) not in {int, float} or not math.isfinite(seconds) or not 0 < seconds <= 259200:
         raise ControlError("bounded_positive_duration_required")
     transport = DedicatedBotTransport(identity, store)
 
@@ -325,22 +325,60 @@ async def _serve_control(identity, store, seconds, purchase, worker):
         return OpportunityPublisher(router, purchase, fallback_photo, dispatch_guard=dispatch_guard)
 
     worker.publisher = publisher
-    scanning = asyncio.create_task(worker.serve(lambda: panel.settings().poll_interval_seconds))
-
-    def report_scanner_failure(task):
-        if not task.cancelled() and (failure := task.exception()) is not None:
-            store.set_state(
-                "flipping_health",
-                {"status": "SCAN_FAILED", "at": time.time(), "reason": type(failure).__name__},
-            )
-
-    scanning.add_done_callback(report_scanner_failure)
+    started_at = time.time()
+    store.set_state(
+        "control_listener_window",
+        {"started_at": started_at, "expires_at": started_at + seconds},
+    )
+    scanning = asyncio.create_task(
+        _supervise_scanner(worker, store, lambda: panel.settings().poll_interval_seconds)
+    )
     try:
         return await _listen(panel, transport, store, seconds)
     finally:
         scanning.cancel()
         await asyncio.gather(scanning, return_exceptions=True)
-        await panel.close()
+        try:
+            await panel.close()
+        finally:
+            store.set_state("control_listener_health", {"status": "stopped", "at": time.time()})
+
+
+async def _supervise_scanner(worker, store, interval):
+    delays = (5, 15, 30)
+    recent_failures = []
+    stats = {"status": "running", "restarts": 0}
+    store.set_state("flipping_supervisor", stats)
+    while True:
+        try:
+            await worker.serve(interval)
+        except Exception as exc:
+            now = time.time()
+            recent_failures = [at for at in recent_failures if 0 <= now - at < 1800]
+            reason = type(exc).__name__
+            stats["last_failure"] = reason
+            stats["last_failure_at"] = now
+            if len(recent_failures) == len(delays):
+                store.set_state(
+                    "flipping_health",
+                    {"status": "SCAN_FAILED_STOPPED", "at": now, "reason": reason},
+                )
+                store.set_state("flipping_supervisor", {**stats, "status": "retry_limit"})
+                return
+            delay = delays[len(recent_failures)]
+            recent_failures.append(now)
+            store.set_state(
+                "flipping_health", {"status": "SCAN_RECOVERING", "at": now, "reason": reason}
+            )
+            store.set_state(
+                "flipping_supervisor", {**stats, "status": "waiting", "retry_at": now + delay}
+            )
+            await asyncio.sleep(delay)
+            stats["restarts"] += 1
+            store.set_state("flipping_supervisor", stats)
+        else:
+            store.set_state("flipping_supervisor", {**stats, "status": "stopped"})
+            return
 
 
 async def _listen(panel, transport, store, seconds):
@@ -353,20 +391,29 @@ async def _listen(panel, transport, store, seconds):
             if str(exc) not in {"updates_unavailable", "identity_verification_unavailable"}:
                 raise
             delay = max(30, store.get_state(transport.gate, 0) - time.time())
-            store.set_state(
-                "control_listener_health",
-                {
-                    "status": "waiting_after_read_failure",
-                    "retry_at": time.time() + delay,
-                    "reason": str(exc),
-                },
-            )
-            await asyncio.sleep(min(delay, max(0, deadline - time.monotonic())))
+            await _wait_for_control_retry(store, min(deadline, time.monotonic() + delay), str(exc))
         else:
             for key, value in batch.items():
                 counts[key] = counts.get(key, 0) + value
     store.set_state("control_listener_health", {"status": "stopped", "at": time.time()})
     return counts
+
+
+async def _wait_for_control_retry(store, deadline, reason):
+    seconds = max(0, deadline - time.monotonic())
+    retry_at = time.time() + seconds
+    while seconds > 0:
+        store.set_state(
+            "control_listener_health",
+            {
+                "status": "waiting_after_read_failure",
+                "at": time.time(),
+                "retry_at": retry_at,
+                "reason": reason,
+            },
+        )
+        await asyncio.sleep(min(30, seconds))
+        seconds = max(0, deadline - time.monotonic())
 
 
 def main():

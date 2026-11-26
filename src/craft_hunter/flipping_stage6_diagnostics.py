@@ -59,11 +59,14 @@ def read_only(path):
         yield connection
 
 
-def _sales(db, *, frozen=False):
+def _sales(db, *, frozen=False, first_only=False):
     if frozen:
         query = """SELECT market,collection,currency,source_at,received_at,amount,traits,
                           identity_quality,gift_number,gift
-                   FROM sales_frozen_receipts ORDER BY source_at,event_id"""
+                   FROM sales_frozen_receipts"""
+        if first_only:
+            query += " WHERE first_verification=1"
+        query += " ORDER BY source_at,event_id"
     else:
         query = """SELECT market,collection,currency,source_at,received_at,amount,traits,
                           identity_quality,gift_number,gift
