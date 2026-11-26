@@ -20,7 +20,7 @@ def test_global_trial_cap_and_cooldown_survive_restart(tmp_path):
     with SwiftArchive(tmp_path / "markets.sqlite3") as archive:
         archive.bind(trial)
         first = SwiftReader(trial, archive, send=send, clock=lambda: now[0])
-        assert first("listings", {}, {}).status == 429
+        assert first("listings", {}, {"market": ["mrkt"]}).status == 429
     with SwiftArchive(tmp_path / "markets.sqlite3") as archive:
         second = SwiftReader(trial, archive, send=send, clock=lambda: now[0])
         now[0] += 74
@@ -28,7 +28,7 @@ def test_global_trial_cap_and_cooldown_survive_restart(tmp_path):
         now[0] += 1
         assert second("mrkt_bids", {}, {}).status == 200
         now[0] += 2
-        assert second("detail", {}, {}).status == 402
+        assert second("detail", {}, {"provider": "mrkt"}).status == 402
     assert calls == ["listings", "mrkt_bids"]
 
 
@@ -94,9 +94,9 @@ def test_denied_trial_halts_without_waiting_out_auth_error(tmp_path, status):
         archive.bind(trial)
         reader = SwiftReader(trial, archive, send=send, clock=lambda: now[0])
         assert reader("detail", {}, {}).status == 403
-        assert reader("listings", {}, {}).status == status
+        assert reader("listings", {}, {"market": ["mrkt"]}).status == status
         now[0] += 1000
-        assert reader("listings", {}, {}).status == status
+        assert reader("listings", {}, {"market": ["mrkt"]}).status == status
         assert archive.used() == 1
     assert calls == ["listings"]
 
@@ -121,3 +121,28 @@ def test_transport_route_parameter_allowlist_has_no_payment_fields():
 
     with pytest.raises(ValueError, match="unapproved_request_fields"):
         _post("detail", {}, {"provider": "mrkt", "id": "abc", "receiver": 123}, "fixture")
+
+
+def test_market_permission_preserves_quota_and_retry_respects_trial_interval(tmp_path):
+    now = [1000.0]
+    calls = []
+
+    def send(route, query, body, token):
+        calls.append(route)
+        return HttpResponse(429 if len(calls) == 1 else 200, {}, {"Retry-After": "30"})
+
+    trial = SwiftTrial("trial-fixture-key-123", 5, 5000, minimum_interval=90, markets=("mrkt",))
+    with SwiftArchive(tmp_path / "markets.sqlite3") as archive:
+        archive.bind(trial)
+        reader = SwiftReader(trial, archive, send=send, clock=lambda: now[0])
+        assert reader("listings", {}, {"market": ["tonnel"]}).status == 403
+        assert reader("detail", {}, {"provider": "tonnel"}).status == 403
+        assert reader("tonnel_history", {}, {}).status == 403
+        assert archive.used() == 0 and not calls
+        assert reader("listings", {}, {"market": ["mrkt"]}).status == 429
+        now[0] += 89
+        assert reader("listings", {}, {"market": ["mrkt"]}).status == 429
+        assert archive.used() == 1
+        now[0] += 1
+        assert reader("listings", {}, {"market": ["mrkt"]}).status == 200
+    assert calls == ["listings", "listings"]
