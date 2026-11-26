@@ -52,7 +52,7 @@ class PublicFeed:
             result = cache.read(self, "*", self.side, now=now)
             added, total = self._record_posts(cache.db, result, time.time())
         rows = result.quotes
-        return {
+        summary = {
             "status": self.label if result.status == "ok" else "unavailable",
             "reason": result.reason,
             "sample": len(rows),
@@ -63,6 +63,9 @@ class PublicFeed:
             "archived_new": added,
             "archived_30d": total,
         }
+        if self.market == "mrkt-reported-sales":
+            summary["source_context_links"] = sum(bool(q.source_context_url) for q in rows)
+        return summary
 
     def _record_posts(self, db, snapshot, now):
         db.execute("""
