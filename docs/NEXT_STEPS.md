@@ -3,8 +3,8 @@
 ## Контрольная точка этапа 8
 
 PR №28 принят в main (`d7a7d12`). Разработка в
-`codex/flipping-stage8-market-access`.
-Подготовлены 0.1.18 и команды `craft_hunter.swift_probe`
+`codex/flipping-stage8-market-access`, [PR №29](https://github.com/Bage340/telegram-craft-hunter/pull/29).
+На HOME-PC установлена 0.1.18. Подготовлены команды `craft_hunter.swift_probe`
 для ограниченной приёмки Swift. Без ключа обе площадки возвращают
 `AUTH_REQUIRED` без партнёрских запросов.
 MRKT сохраняет контекст официальной публикации отдельно от торговых лотов.
